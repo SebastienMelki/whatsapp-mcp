@@ -104,14 +104,17 @@ func (m *WebhookManager) Start() {
 }
 
 // Stop gracefully shuts down the webhook manager.
+//
+// Ordering (D-16): cancel context → drain in-flight workers AND retry
+// goroutines via wg.Wait → close the delivery channel. Closing the channel
+// BEFORE wg.Wait would race with in-flight retry goroutines whose
+// `m.deliveryChan <- t` send case had already been selected — see
+// TestWebhookManager_Stop_DoesNotPanicOnInFlightRetry.
 func (m *WebhookManager) Stop() {
 	m.log.Println("Stopping webhook manager...")
-	m.cancel() // Signal workers to stop
+	m.cancel() // Signal workers + retry goroutines to stop
 
-	// Close the delivery channel to signal no more tasks will be sent
-	close(m.deliveryChan)
-
-	// Wait for workers to finish current tasks (with timeout)
+	// Wait for workers AND retry goroutines (now tracked on m.wg) to finish (with timeout)
 	done := make(chan struct{})
 	go func() {
 		m.wg.Wait()
@@ -124,6 +127,9 @@ func (m *WebhookManager) Stop() {
 	case <-time.After(30 * time.Second):
 		m.log.Println("Warning: Webhook workers did not stop within timeout")
 	}
+
+	// Now safe to close — no goroutine is still trying to send on m.deliveryChan.
+	close(m.deliveryChan)
 }
 
 // EmitMessageEvent emits a message event to all registered webhooks.
@@ -217,7 +223,10 @@ func (m *WebhookManager) worker(id int) {
 					task.attempt++
 
 					// Schedule the retry without blocking this worker goroutine.
+					// Track on m.wg so Stop() drains in-flight retries before closing the channel.
+					m.wg.Add(1)
 					go func(t *deliveryTask, delay time.Duration) {
+						defer m.wg.Done()
 						select {
 						case <-time.After(delay):
 							// Only enqueue if context is still active.
