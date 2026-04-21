@@ -738,54 +738,54 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				}
 			}
 
-			// now process downloads with O(1) lookups
-			var wg sync.WaitGroup
-			for _, metadata := range pendingDownloads {
-				wg.Add(1)
-				go func(meta storage.MediaMetadata) {
-					defer wg.Done()
+			// Build a production downloader closure that captures the existing
+			// message-lookup + status-update + error-classification logic.
+			// All logging (including whatsmeow-interface-typed c.log calls) stays HERE,
+			// at the call site, so the pool helper itself remains whatsmeow-free
+			// (CLAUDE.md §WhatsApp library isolation).
+			downloader := func(ctx context.Context, meta *storage.MediaMetadata) error {
+				actualMessage, ok := messageByID[meta.MessageID]
+				if !ok || actualMessage == nil {
+					c.log.Warnf("Could not find message %s for download", meta.MessageID)
+					return nil
+				}
 
-					actualMessage, ok := messageByID[meta.MessageID]
-					if !ok || actualMessage == nil {
-						c.log.Warnf("Could not find message %s for download", meta.MessageID)
-						return
-					}
+				// check if context was cancelled before starting download
+				select {
+				case <-ctx.Done():
+					c.log.Debugf("Context cancelled before downloading %s", meta.MessageID)
+					return ctx.Err()
+				default:
+				}
 
-					// check if context was cancelled before starting download
-					select {
-					case <-c.ctx.Done():
-						c.log.Debugf("Context cancelled before downloading %s", meta.MessageID)
-						return
-					default:
-					}
+				downloadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+				defer cancel()
 
-					// found the message, download media
-					downloadCtx, cancel := context.WithTimeout(c.ctx, 60*time.Second)
-					defer cancel()
-
-					filePath, err := c.downloadMediaWithRetry(downloadCtx, actualMessage, &meta)
-					if err != nil {
-						c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
-						// update status based on error type
-						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
-							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
-							c.mediaStore.UpdateDownloadStatus(meta.MessageID, "expired", nil, err)
-						} else {
-							c.mediaStore.UpdateDownloadStatus(meta.MessageID, "failed", nil, err)
-						}
+				filePath, err := c.downloadMediaWithRetry(downloadCtx, actualMessage, meta)
+				if err != nil {
+					c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
+					if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
+						errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
+						c.mediaStore.UpdateDownloadStatus(meta.MessageID, "expired", nil, err)
 					} else {
-						// update status with file path on success
-						c.mediaStore.UpdateDownloadStatus(meta.MessageID, "downloaded", &filePath, nil)
-						c.log.Infof("Downloaded history media %s successfully", meta.MessageID)
+						c.mediaStore.UpdateDownloadStatus(meta.MessageID, "failed", nil, err)
 					}
-				}(metadata)
+					return err
+				}
+				c.mediaStore.UpdateDownloadStatus(meta.MessageID, "downloaded", &filePath, nil)
+				c.log.Infof("Downloaded history media %s successfully", meta.MessageID)
+				return nil
 			}
 
-			// log completion asynchronously (don't block)
-			go func() {
-				wg.Wait()
-				c.log.Infof("Completed all %d history media downloads", len(pendingDownloads))
-			}()
+			// Convert []storage.MediaMetadata to []*storage.MediaMetadata once so the
+			// downloader closure can take a pointer (avoids per-iteration struct copy).
+			items := make([]*storage.MediaMetadata, len(pendingDownloads))
+			for i := range pendingDownloads {
+				items[i] = &pendingDownloads[i]
+			}
+
+			succeeded, failed := downloadWithPool(c.ctx, items, c.mediaConfig.HistoryDownloadWorkers, downloader)
+			c.log.Infof("Completed history media downloads: %d succeeded, %d failed (of %d)", succeeded, failed, len(items))
 		}
 	}
 
@@ -818,6 +818,67 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		}
 		c.historySyncMux.Unlock()
 	}
+}
+
+// downloadWithPool runs `download` concurrently over `items`. It returns the
+// count of successful and failed invocations.
+//
+// This helper is deliberately PURE: no receiver, no logger, no whatsmeow
+// imports — keeping the whatsmeow library isolated to the adapter package
+// per CLAUDE.md §WhatsApp library isolation. All logging is the caller's
+// responsibility (via the `download` closure or post-call at the call site).
+//
+// D-17: replaces the previous unbounded `go func()` spawn at history-sync.
+// Task 3a introduces this helper with the SAME unbounded semantics as the
+// pre-fix code (no semaphore). Task 3b adds the `workers`-size semaphore
+// bound — this split keeps the commit sequence clean (3a compiles and the
+// test in Task 2 fails on the assertion; 3b flips it green).
+func downloadWithPool(
+	ctx context.Context,
+	items []*storage.MediaMetadata,
+	workers int,
+	download func(context.Context, *storage.MediaMetadata) error,
+) (succeeded, failed int) {
+	if len(items) == 0 {
+		return 0, 0
+	}
+
+	var (
+		wg sync.WaitGroup
+		mu sync.Mutex // guards succeeded/failed counters
+	)
+
+	// Task 3a: unbounded spawn — ONE goroutine per item.
+	// Task 3b will add a semaphore (`sem := make(chan struct{}, workers)`)
+	// around the `go` statement to cap concurrency.
+	_ = workers // silence unused-parameter lint until Task 3b wires it
+
+	for _, meta := range items {
+		// Respect context cancellation between dispatches.
+		select {
+		case <-ctx.Done():
+			wg.Wait()
+			return succeeded, failed
+		default:
+		}
+
+		wg.Add(1)
+		go func(m *storage.MediaMetadata) {
+			defer wg.Done()
+			if err := download(ctx, m); err != nil {
+				mu.Lock()
+				failed++
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			succeeded++
+			mu.Unlock()
+		}(meta)
+	}
+
+	wg.Wait()
+	return succeeded, failed
 }
 
 // extractText extracts text content from a WhatsApp message.
