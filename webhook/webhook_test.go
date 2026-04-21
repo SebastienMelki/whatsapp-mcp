@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,17 +48,26 @@ func TestContains(t *testing.T) {
 // It records every call for later assertion. Per TEST-02, Phase 1 has no
 // mock framework — every stub is handwritten in the file that needs it.
 // See docs/testing.md §Mock Strategy.
+//
+// mu protects lines against concurrent access — the WebhookManager calls
+// logger methods from worker goroutines concurrently with the test goroutine
+// reading log.lines after Stop() returns.
 type stubLogger struct {
+	mu    sync.Mutex
 	lines []string
 }
 
 // Printf records the formatted message.
 func (s *stubLogger) Printf(format string, v ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lines = append(s.lines, fmt.Sprintf(format, v...))
 }
 
 // Println records the concatenated message.
 func (s *stubLogger) Println(v ...any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lines = append(s.lines, fmt.Sprint(v...))
 }
 
