@@ -1,0 +1,57 @@
+# .github/workflows/build.yml
+# Purpose: Cross-compile binaries (linux+darwin x amd64+arm64) per D-10 + smoke Docker build on amd64 per INFRA-06.
+# Validates INFRA-05 (binary) + INFRA-06 (Docker image) on every push/PR.
+# Release artifacts are produced by .github/workflows/release.yml (Plan 04) via goreleaser on v* tags.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read                                   # INFRA-06: minimum perms
+
+jobs:
+  binary-build:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest                         # Open Question #4: build.yml Linux-only; GOOS covers both
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, darwin]                      # D-10
+        goarch: [amd64, arm64]                     # D-10; D-03 arm64 via build-only
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: true
+
+      - name: Cross-compile binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"                         # modernc.org/sqlite is pure-Go (Phase 1 D-12 context)
+        run: go build -trimpath -ldflags="-s -w" -o whatsapp-mcp-${{ matrix.goos }}-${{ matrix.goarch }} .
+
+  docker-smoke:
+    name: Docker smoke build (amd64)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Smoke-build Docker image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: whatsapp-mcp:ci
