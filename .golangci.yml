@@ -34,9 +34,9 @@ linters:
   exclusions:                             # D-09: path + header exclusion
     generated: strict                     # regex: ^// Code generated .* DO NOT EDIT\.$
     paths:
-      - storage/sqlc/**                   # Phase 2 sqlc output (future-proof)
-      - "**/mock_*.go"                    # Phase 3 mocks (future-proof)
-      - "**/*_mock.go"
+      - storage/sqlc/                     # Phase 2 sqlc output (future-proof)
+      - mock_.*\.go                       # Phase 3 mocks (future-proof)
+      - .*_mock\.go
 
 issues:
   new-from-rev: origin/main               # D-08: incremental gate
