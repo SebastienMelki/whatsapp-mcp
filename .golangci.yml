@@ -1,0 +1,42 @@
+# .golangci.yml — golangci-lint v2 config
+# Docs: https://golangci-lint.run/docs/configuration/file/
+
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard                       # D-07: v2 `standard` preset
+  enable:                                 # D-07: additional linters beyond standard
+    - errcheck
+    - errorlint
+    - bodyclose
+    - gosec
+    - revive
+    - misspell
+    - copyloopvar
+    - fatcontext
+    - noctx
+    - exhaustive
+    - wrapcheck
+
+  settings:
+    wrapcheck:                            # D-07 + Pitfall 3: noise floor tuning
+      ignore-sig-regexps:
+        - \.ErrNoRows$
+        - ^io\.EOF$
+    exhaustive:
+      check:
+        - switch
+      default-signifies-exhaustive: true
+
+  exclusions:                             # D-09: path + header exclusion
+    generated: strict                     # regex: ^// Code generated .* DO NOT EDIT\.$
+    paths:
+      - storage/sqlc/                     # Phase 2 sqlc output (future-proof)
+      - mock_.*\.go                       # Phase 3 mocks (future-proof)
+      - .*_mock\.go
+
+issues:
+  new-from-rev: origin/main               # D-08: incremental gate
