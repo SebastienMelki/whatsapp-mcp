@@ -828,11 +828,9 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 // per CLAUDE.md §WhatsApp library isolation. All logging is the caller's
 // responsibility (via the `download` closure or post-call at the call site).
 //
-// D-17: replaces the previous unbounded `go func()` spawn at history-sync.
-// Task 3a introduces this helper with the SAME unbounded semantics as the
-// pre-fix code (no semaphore). Task 3b adds the `workers`-size semaphore
-// bound — this split keeps the commit sequence clean (3a compiles and the
-// test in Task 2 fails on the assertion; 3b flips it green).
+// D-17: this helper bounds concurrency to `workers` via a `chan struct{}`
+// semaphore. Task 2's TestHistoryDownloadPool_RespectsPoolSize validates the
+// bound under `-race`.
 func downloadWithPool(
 	ctx context.Context,
 	items []*storage.MediaMetadata,
@@ -843,15 +841,15 @@ func downloadWithPool(
 		return 0, 0
 	}
 
+	if workers < 1 {
+		workers = 1
+	}
+
 	var (
 		wg sync.WaitGroup
 		mu sync.Mutex // guards succeeded/failed counters
 	)
-
-	// Task 3a: unbounded spawn — ONE goroutine per item.
-	// Task 3b will add a semaphore (`sem := make(chan struct{}, workers)`)
-	// around the `go` statement to cap concurrency.
-	_ = workers // silence unused-parameter lint until Task 3b wires it
+	sem := make(chan struct{}, workers) // D-17: bound concurrency
 
 	for _, meta := range items {
 		// Respect context cancellation between dispatches.
@@ -863,8 +861,10 @@ func downloadWithPool(
 		}
 
 		wg.Add(1)
+		sem <- struct{}{} // Blocks when `workers` downloads are already in flight.
 		go func(m *storage.MediaMetadata) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			if err := download(ctx, m); err != nil {
 				mu.Lock()
 				failed++
