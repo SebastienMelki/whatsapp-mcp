@@ -2,6 +2,39 @@
 
 Thanks for your interest in contributing! This guide will help you set up the development environment and understand the project structure.
 
+## Upstream-Friendly Contributions
+
+This is a fork of the upstream `whatsapp-mcp` project. **Every change must be
+shape-able as a clean upstream PR** — focused, neutral-toned, one concern at a
+time. This rule is load-bearing across the whole milestone; see `CLAUDE.md`
+§Upstream-friendly changes for the full contract.
+
+**Concrete rules:**
+
+- **One concern per PR.** A PR introducing a lint config does not also change
+  application logic. A PR fixing a concurrency bug does not also refactor
+  adjacent code. If a change looks like two concerns, it's two PRs.
+- **No fork-specific branding, secrets, or config** in shared code or CI
+  workflows (`ci.yml`, `build.yml`, `release.yml`). These must be generic
+  enough that the upstream maintainer could merge them unchanged. Workflows
+  use only `GITHUB_TOKEN`.
+- **Neutral-toned commit messages and PR descriptions.** Conventional
+  commits (`type(scope): message`) with factual prose — no rationale that
+  only makes sense for this fork.
+- **No style/whitespace-only diffs** in files a PR doesn't otherwise
+  legitimately touch.
+- **Prefer extending existing patterns over introducing new ones.** If the
+  repo already uses `sync.WaitGroup` for lifecycle, a new concurrency fix
+  extends that pattern rather than introducing a new synchronization
+  primitive.
+
+**Phase 1 infrastructure landing order (for context):** Phase 1 of the
+current milestone lands five sequential bundles — lint, test harness, CI,
+release + deps, and bug fixes — each as its own PR. See
+`.planning/phases/01-infrastructure-foundations/01-CONTEXT.md` §D-04 for the
+canonical bundle definitions. (`.planning/` is gitignored; this reference is
+for fork-internal use.)
+
 ## Project Structure
 
 This project contains two separate Go programs:
