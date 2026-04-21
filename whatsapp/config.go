@@ -13,6 +13,7 @@ type MediaConfig struct {
 	AutoDownloadMaxSize     int64 // bytes
 	AutoDownloadTypes       map[string]bool
 	StoragePath             string
+	HistoryDownloadWorkers  int // WHATSAPP_HISTORY_DOWNLOAD_WORKERS; default 5 (D-17)
 }
 
 // LoadMediaConfig loads media configuration from environment variables.
@@ -22,6 +23,7 @@ func LoadMediaConfig() MediaConfig {
 		AutoDownloadFromHistory: config.GetEnvBool("MEDIA_AUTO_DOWNLOAD_FROM_HISTORY", false),
 		AutoDownloadMaxSize:     config.GetEnvInt64("MEDIA_AUTO_DOWNLOAD_MAX_SIZE_MB", 10) * 1024 * 1024,
 		StoragePath:             paths.DataMediaDir,
+		HistoryDownloadWorkers:  config.GetEnvInt("WHATSAPP_HISTORY_DOWNLOAD_WORKERS", 5),
 	}
 
 	// parse allowed types
