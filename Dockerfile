@@ -3,9 +3,6 @@ FROM golang:1.25.5-alpine3.23 AS builder
 
 WORKDIR /app
 
-# Install build dependencies
-RUN apk add --no-cache gcc musl-dev
-
 # Copy go mod files
 COPY go.mod go.sum ./
 RUN go mod download
@@ -14,12 +11,12 @@ RUN go mod download
 COPY . .
 
 # Build application
-RUN CGO_ENABLED=1 GOOS=linux go build -o whatsapp-mcp
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o whatsapp-mcp
 
 # Runtime stage
 FROM alpine:3.23
 
-RUN apk --no-cache add ca-certificates sqlite curl tzdata
+RUN apk --no-cache add ca-certificates curl tzdata
 
 WORKDIR /app
 
