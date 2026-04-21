@@ -1,0 +1,52 @@
+# .github/workflows/release.yml
+# Purpose: On `v*` tag push, run goreleaser to produce archives + GHCR multi-arch image + manifest.
+# Uses only secrets.GITHUB_TOKEN.
+#
+# Note: first-time GHCR publish may require the package owner to visit
+# https://github.com/<owner>/whatsapp-mcp/pkgs/container/whatsapp-mcp/settings
+# and grant the repository "Write" access under "Manage Actions access".
+# Subsequent releases work unattended. (RESEARCH.md Pitfall 2)
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write                                  # GitHub Release + archive upload
+  packages: write                                  # GHCR push (still GITHUB_TOKEN-only, INFRA-06)
+  id-token: write                                  # future-proof for sigstore/cosign (Phase 4+)
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0                           # goreleaser changelog needs full history
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - uses: docker/setup-qemu-action@v3           # Pitfall 4: linux/arm64 emulation
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_REPOSITORY_OWNER is Actions-native (auto-injected); consumed by .goreleaser.yml {{ .Env.GITHUB_REPOSITORY_OWNER }} — no manual env needed
