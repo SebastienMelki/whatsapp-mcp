@@ -13,38 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// WebhookPayload represents the JSON structure sent to webhook endpoints.
-type WebhookPayload struct {
-	ID        string           `json:"id"`         // Event UUID
-	EventType string           `json:"event_type"` // "message.received" or "message.sent"
-	Timestamp time.Time        `json:"timestamp"`
-	Data      MessageEventData `json:"data"`
-}
-
-// MessageEventData contains the message event details.
-type MessageEventData struct {
-	MessageID         string          `json:"message_id"`
-	ChatJID           string          `json:"chat_jid"`
-	SenderJID         string          `json:"sender_jid"`
-	Text              string          `json:"text"`
-	Timestamp         time.Time       `json:"timestamp"`
-	IsFromMe          bool            `json:"is_from_me"`
-	MessageType       string          `json:"message_type"`
-	ChatName          string          `json:"chat_name,omitempty"`
-	SenderPushName    string          `json:"sender_push_name,omitempty"`
-	SenderContactName string          `json:"sender_contact_name,omitempty"`
-	IsGroup           bool            `json:"is_group"`
-	MediaMetadata     *MediaReference `json:"media_metadata,omitempty"`
-}
-
-// MediaReference contains metadata about media attachments.
-type MediaReference struct {
-	MessageID string `json:"message_id"` // Reference for API fetch
-	FileName  string `json:"file_name"`
-	FileSize  int64  `json:"file_size"`
-	MimeType  string `json:"mime_type"`
-	HasMedia  bool   `json:"has_media"`
-}
+// Payload types (WebhookPayload, MessageEventData, MediaReference) and their
+// aliases (MessageReceivedPayload, MessageSentPayload) live in
+// webhook/payloads_message.go per D-8 (per-category payload files with godoc
+// JSON examples).
 
 // deliveryTask represents a webhook delivery job.
 type deliveryTask struct {

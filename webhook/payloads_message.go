@@ -1,0 +1,116 @@
+package webhook
+
+import "time"
+
+// WebhookPayload represents the JSON structure sent to webhook endpoints.
+// The Data field is payload-type specific; for message.* events it is
+// populated with a MessageEventData value (see the type aliases below).
+//
+// Example JSON (envelope):
+//
+//	{
+//	  "id": "01HN...",
+//	  "event_type": "message.received",
+//	  "timestamp": "2026-04-22T12:34:56Z",
+//	  "data": { ... see MessageReceivedPayload ... }
+//	}
+//
+// JSON tags are stable (additive-only). Renaming or removing any tag on this
+// envelope is a backward-incompatible change and requires a new EventType
+// (e.g. "message.received.v2").
+type WebhookPayload struct {
+	ID        string           `json:"id"`         // Event UUID
+	EventType string           `json:"event_type"` // "message.received" or "message.sent"
+	Timestamp time.Time        `json:"timestamp"`
+	Data      MessageEventData `json:"data"`
+}
+
+// MessageEventData contains the message event details carried inside
+// WebhookPayload.Data for message.* events.
+//
+// JSON tags are stable (additive-only). Renaming or removing a field is a
+// breaking change and requires a new EventType (e.g. "message.received.v2").
+type MessageEventData struct {
+	MessageID         string          `json:"message_id"`
+	ChatJID           string          `json:"chat_jid"`
+	SenderJID         string          `json:"sender_jid"`
+	Text              string          `json:"text"`
+	Timestamp         time.Time       `json:"timestamp"`
+	IsFromMe          bool            `json:"is_from_me"`
+	MessageType       string          `json:"message_type"`
+	ChatName          string          `json:"chat_name,omitempty"`
+	SenderPushName    string          `json:"sender_push_name,omitempty"`
+	SenderContactName string          `json:"sender_contact_name,omitempty"`
+	IsGroup           bool            `json:"is_group"`
+	MediaMetadata     *MediaReference `json:"media_metadata,omitempty"`
+}
+
+// MediaReference contains metadata about media attachments referenced by a
+// message event. The actual binary is fetched via the API using MessageID.
+type MediaReference struct {
+	MessageID string `json:"message_id"` // Reference for API fetch
+	FileName  string `json:"file_name"`
+	FileSize  int64  `json:"file_size"`
+	MimeType  string `json:"mime_type"`
+	HasMedia  bool   `json:"has_media"`
+}
+
+// MessageReceivedPayload is delivered on EventMessageReceived ("message.received").
+//
+// It is a Go type alias of MessageEventData — the two are interchangeable at
+// every call site. The alias exists so each EventType constant has a named,
+// godoc-discoverable payload type that consumers can grep for.
+//
+// Example JSON:
+//
+//	{
+//	  "id": "01HN...",
+//	  "event_type": "message.received",
+//	  "timestamp": "2026-04-22T12:34:56Z",
+//	  "data": {
+//	    "message_id": "3EB0...",
+//	    "chat_jid": "5511999999999@s.whatsapp.net",
+//	    "sender_jid": "5511999999999@s.whatsapp.net",
+//	    "text": "hello",
+//	    "timestamp": "2026-04-22T12:34:56Z",
+//	    "is_from_me": false,
+//	    "message_type": "text",
+//	    "chat_name": "Alice",
+//	    "sender_push_name": "Alice",
+//	    "sender_contact_name": "Alice",
+//	    "is_group": false
+//	  }
+//	}
+//
+// JSON tags are stable (additive-only). Renaming or removing a field is a
+// breaking change and requires a new EventType (e.g. "message.received.v2").
+type MessageReceivedPayload = MessageEventData
+
+// MessageSentPayload is delivered on EventMessageSent ("message.sent").
+//
+// It is a Go type alias of MessageEventData (see MessageReceivedPayload). The
+// primary semantic difference is is_from_me=true and the EventType on the
+// envelope.
+//
+// Example JSON:
+//
+//	{
+//	  "id": "01HN...",
+//	  "event_type": "message.sent",
+//	  "timestamp": "2026-04-22T12:34:56Z",
+//	  "data": {
+//	    "message_id": "3EB0...",
+//	    "chat_jid": "5511999999999@s.whatsapp.net",
+//	    "sender_jid": "5511999999999@s.whatsapp.net",
+//	    "text": "hello",
+//	    "timestamp": "2026-04-22T12:34:56Z",
+//	    "is_from_me": true,
+//	    "message_type": "text",
+//	    "chat_name": "Alice",
+//	    "is_group": false
+//	  }
+//	}
+//
+// JSON tags are stable (additive-only). Renaming or removing a field is a
+// breaking change and requires a new EventType (e.g. "message.sent.v2").
+type MessageSentPayload = MessageEventData
