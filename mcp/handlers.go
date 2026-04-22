@@ -150,6 +150,70 @@ func (m *MCPServer) handleListChats(ctx context.Context, request mcp.CallToolReq
 	return mcp.NewToolResultText(result.String()), nil
 }
 
+// appendMessageEnrichments writes Phase-5 optional fields (reactions,
+// edit_count, quoted_message_id, view-once / ephemeral flags) for a message
+// after the existing formatted lines. The output is strictly additive:
+// when none of the fields are present, no bytes are written — preserving
+// the prior byte-for-byte format the MCP handler tests depend on (D-07).
+func (m *MCPServer) appendMessageEnrichments(ctx context.Context, result *strings.Builder, msg messaging.MessageWithNames, indent string) {
+	// 1. reactions summary: group by emoji, emit "emoji×N" pairs.
+	reactions, err := m.msgRepo.GetReactionsForMessage(ctx, msg.ID)
+	if err == nil && len(reactions) > 0 {
+		counts := map[string]int{}
+		order := []string{}
+		for _, r := range reactions {
+			if _, seen := counts[r.Emoji]; !seen {
+				order = append(order, r.Emoji)
+			}
+			counts[r.Emoji]++
+		}
+		var parts []string
+		for _, emoji := range order {
+			if counts[emoji] > 1 {
+				parts = append(parts, fmt.Sprintf("%s×%d", emoji, counts[emoji]))
+			} else {
+				parts = append(parts, emoji)
+			}
+		}
+		fmt.Fprintf(result, "%sReactions: %s\n", indent, strings.Join(parts, " "))
+	}
+
+	// 2. edit history — show last edit timestamp + count.
+	edits, err := m.msgRepo.GetEditHistory(ctx, msg.ID)
+	if err == nil && len(edits) > 0 {
+		last := edits[len(edits)-1]
+		fmt.Fprintf(result, "%sEdited: %s (edited %d time", indent, m.formatDateTime(last.EditedAt), len(edits))
+		if len(edits) != 1 {
+			result.WriteString("s")
+		}
+		result.WriteString(")\n")
+	}
+
+	// 3. quoted message pointer.
+	if msg.QuotedMessageID != "" {
+		fmt.Fprintf(result, "%sIn reply to: %s\n", indent, msg.QuotedMessageID)
+	}
+
+	// 4. view-once marker.
+	if msg.IsViewOnce {
+		fmt.Fprintf(result, "%s[View Once]\n", indent)
+	}
+
+	// 5. ephemeral marker with expiration seconds when available.
+	if msg.IsEphemeral {
+		if msg.EphemeralExpiration > 0 {
+			fmt.Fprintf(result, "%s[Ephemeral: expires in %ds]\n", indent, msg.EphemeralExpiration)
+		} else {
+			fmt.Fprintf(result, "%s[Ephemeral]\n", indent)
+		}
+	}
+
+	// 6. deletion marker.
+	if msg.DeletedAt != nil {
+		fmt.Fprintf(result, "%s[Deleted at %s]\n", indent, m.formatDateTime(*msg.DeletedAt))
+	}
+}
+
 // handleGetChatMessages handles the get_chat_messages tool request.
 func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	// get required chat_jid
@@ -273,6 +337,9 @@ func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallT
 			}
 			result.WriteString("\n")
 		}
+
+		// Phase-5 enrichments — additive, indent matches media block above.
+		m.appendMessageEnrichments(ctx, &result, msg, "   ")
 	}
 
 	return mcp.NewToolResultText(result.String()), nil
@@ -361,6 +428,9 @@ func (m *MCPServer) handleSearchMessages(ctx context.Context, request mcp.CallTo
 			}
 			result.WriteString("\n")
 		}
+
+		// Phase-5 enrichments — additive, no-op when message has no new fields.
+		m.appendMessageEnrichments(ctx, &result, msg, "   ")
 
 		result.WriteString("\n")
 	}
@@ -579,4 +649,158 @@ func (m *MCPServer) handleGetMyInfo(ctx context.Context, request mcp.CallToolReq
 	}
 
 	return mcp.NewToolResultText(result.String()), nil
+}
+
+// handleGetReactionsForMessage handles the get_reactions_for_message tool request (MSG-03).
+func (m *MCPServer) handleGetReactionsForMessage(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	messageID, err := request.RequireString("message_id")
+	if err != nil {
+		return mcp.NewToolResultError("message_id parameter is required"), nil
+	}
+
+	reactions, err := m.msgRepo.GetReactionsForMessage(ctx, messageID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get reactions: %v", err)), nil
+	}
+
+	if len(reactions) == 0 {
+		return mcp.NewToolResultText("(no reactions)"), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Found %d reactions for message %s:\n\n", len(reactions), messageID)
+	for _, r := range reactions {
+		fmt.Fprintf(&sb, "%s from %s at %s\n", r.Emoji, r.SenderJID, m.formatDateTime(r.Timestamp))
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// handleGetEditHistory handles the get_edit_history tool request (MSG-01).
+func (m *MCPServer) handleGetEditHistory(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	messageID, err := request.RequireString("message_id")
+	if err != nil {
+		return mcp.NewToolResultError("message_id parameter is required"), nil
+	}
+
+	entries, err := m.msgRepo.GetEditHistory(ctx, messageID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get edit history: %v", err)), nil
+	}
+
+	if len(entries) == 0 {
+		return mcp.NewToolResultText("(no edits)"), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Edit history for message %s (%d edits):\n\n", messageID, len(entries))
+	for _, e := range entries {
+		fmt.Fprintf(&sb, "[%s] %q -> %q\n", m.formatDateTime(e.EditedAt), e.OldContent, e.NewContent)
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// handleGetPollVotes handles the get_poll_votes tool request (MSG-04).
+func (m *MCPServer) handleGetPollVotes(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	messageID, err := request.RequireString("message_id")
+	if err != nil {
+		return mcp.NewToolResultError("message_id parameter is required"), nil
+	}
+
+	options, err := m.msgRepo.GetPollOptions(ctx, messageID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get poll options: %v", err)), nil
+	}
+	votes, err := m.msgRepo.GetPollVotes(ctx, messageID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get poll votes: %v", err)), nil
+	}
+
+	if len(votes) == 0 {
+		return mcp.NewToolResultText("(no votes)"), nil
+	}
+
+	// Map 0-based option index → option name so votes render human-readably.
+	byIdx := make(map[int]string, len(options))
+	for _, o := range options {
+		byIdx[o.OptionIndex] = o.OptionName
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Poll votes for message %s (%d voters):\n\n", messageID, len(votes))
+	for _, v := range votes {
+		names := make([]string, 0, len(v.SelectedIndices))
+		for _, idx := range v.SelectedIndices {
+			if name, ok := byIdx[idx]; ok {
+				names = append(names, name)
+			} else {
+				names = append(names, fmt.Sprintf("#%d", idx))
+			}
+		}
+		if len(names) == 0 {
+			fmt.Fprintf(&sb, "%s voted: (cleared vote) at %s\n", v.VoterJID, m.formatDateTime(v.VotedAt))
+		} else {
+			fmt.Fprintf(&sb, "%s voted: %s at %s\n", v.VoterJID, strings.Join(names, ", "), m.formatDateTime(v.VotedAt))
+		}
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// handleGetCallLog handles the get_call_log tool request (EVENT-05).
+func (m *MCPServer) handleGetCallLog(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	chatJID, err := request.RequireString("chat_jid")
+	if err != nil {
+		return mcp.NewToolResultError("chat_jid parameter is required"), nil
+	}
+
+	limit := int(request.GetFloat("limit", 50.0))
+	if limit > 200 {
+		limit = 200
+	}
+	if limit < 1 {
+		limit = 1
+	}
+
+	entries, err := m.msgRepo.ListCallLog(ctx, chatJID, limit)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get call log: %v", err)), nil
+	}
+
+	if len(entries) == 0 {
+		return mcp.NewToolResultText("(no calls)"), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Call log for %s (%d events):\n\n", chatJID, len(entries))
+	for _, e := range entries {
+		fmt.Fprintf(&sb, "[%s] %s from %s", m.formatDateTime(e.Timestamp), e.EventType, e.CallerJID)
+		if e.Reason != "" {
+			fmt.Fprintf(&sb, " — %s", e.Reason)
+		}
+		sb.WriteString("\n")
+	}
+	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// handleGetChatReceipts handles the get_chat_receipts tool request (EVENT-01).
+func (m *MCPServer) handleGetChatReceipts(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	messageID, err := request.RequireString("message_id")
+	if err != nil {
+		return mcp.NewToolResultError("message_id parameter is required"), nil
+	}
+
+	receipts, err := m.msgRepo.GetReceiptsForMessage(ctx, messageID)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to get receipts: %v", err)), nil
+	}
+
+	if len(receipts) == 0 {
+		return mcp.NewToolResultText("(no receipts)"), nil
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Receipts for message %s (%d):\n\n", messageID, len(receipts))
+	for _, r := range receipts {
+		fmt.Fprintf(&sb, "%s %s at %s\n", r.RecipientJID, r.ReceiptType, m.formatDateTime(r.ReceivedAt))
+	}
+	return mcp.NewToolResultText(sb.String()), nil
 }

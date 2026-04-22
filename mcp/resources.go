@@ -31,7 +31,7 @@ func (m *MCPServer) registerResources() {
 		mcp.NewResource(
 			"whatsapp://guide/workflows",
 			"WhatsApp MCP Workflow Guide",
-			mcp.WithResourceDescription("Complete guide for common WhatsApp operations and workflows"),
+			mcp.WithResourceDescription("Complete guide for common WhatsApp operations and workflows — including reactions, edit history, polls, call log, and receipts."),
 			mcp.WithMIMEType("text/markdown"),
 		),
 		m.handleWorkflowGuide,
@@ -314,7 +314,19 @@ list_chats(limit=50)
 -> Returns 50 most recent chats
 ` + "```" + `
 
-### 6. Load More History
+### 6. Inspect Message Reactions, Edits, Polls, Calls, Receipts
+**Goal**: Drill into Phase-5 behavioral data attached to any message or chat.
+
+**Tools**:
+- ` + "`get_reactions_for_message(message_id=...)`" + ` — emoji + sender JID per reaction
+- ` + "`get_edit_history(message_id=...)`" + ` — full old→new text timeline for an edited message
+- ` + "`get_poll_votes(message_id=...)`" + ` — per-voter option selections for a poll creation message
+- ` + "`get_call_log(chat_jid=..., limit=50)`" + ` — offer/accept/terminate/reject events for voice/video calls
+- ` + "`get_chat_receipts(message_id=...)`" + ` — delivered / read / played receipts per recipient
+
+` + "`get_chat_messages`" + ` and ` + "`search_messages`" + ` also surface reactions, edit count, quoted-message pointers, and view-once / ephemeral markers inline when present.
+
+### 7. Load More History
 **Goal**: Get older messages from WhatsApp servers.
 
 **Steps**:

@@ -35,7 +35,7 @@ func (m *MCPServer) registerPrompts() {
 
 	m.server.AddPrompt(
 		mcp.NewPrompt("analyze_conversation",
-			mcp.WithPromptDescription("Analyze recent messages from a specific conversation"),
+			mcp.WithPromptDescription("Analyze recent messages from a specific conversation — reactions, edits, polls, call log, and receipts are available via the get_reactions_for_message / get_edit_history / get_poll_votes / get_call_log / get_chat_receipts tools for deeper dives"),
 			mcp.WithArgument("contact_name",
 				mcp.ArgumentDescription("Name of the contact or group"),
 				mcp.RequiredArgument(),
@@ -166,11 +166,20 @@ func (m *MCPServer) handleAnalyzeConversationPrompt(ctx context.Context, req mcp
    - get_chat_messages(chat_jid="[from step 1]", limit=50)
    - Retrieve the last 50 messages from this specific conversation
 
-3. Analyze and provide:
+3. For deeper context on specific messages, use the Phase-5 drill-down tools:
+   - get_reactions_for_message(message_id=...) — emoji reactions per message
+   - get_edit_history(message_id=...) — old→new text timeline for edited messages
+   - get_poll_votes(message_id=...) — per-voter breakdown for poll creation messages
+   - get_call_log(chat_jid=..., limit=50) — voice/video call events in this chat
+   - get_chat_receipts(message_id=...) — delivered / read / played receipts
+
+4. Analyze and provide:
    - **Main topics discussed**: What are we talking about?
    - **Action items**: Any pending tasks or requests?
    - **Important dates/events**: Any deadlines or meetings mentioned?
    - **Conversation tone**: Is it professional, casual, friendly?
+   - **Reactions + edits**: Which messages prompted reactions or were later edited?
+   - **Polls + calls**: Any poll outcomes or call activity worth flagging?
    - **Key takeaways**: What are the most important points?
 
 Please provide a structured summary of our recent conversation.`

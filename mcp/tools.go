@@ -114,4 +114,67 @@ func (m *MCPServer) registerTools() {
 		),
 		m.handleGetMyInfo,
 	)
+
+	// 8. get reactions for message (MSG-03)
+	m.server.AddTool(
+		mcp.NewTool("get_reactions_for_message",
+			mcp.WithDescription("Retrieve all reactions (emoji + sender JID) for a specific WhatsApp message."),
+			mcp.WithString("message_id",
+				mcp.Required(),
+				mcp.Description("message id returned by get_chat_messages or search_messages"),
+			),
+		),
+		m.handleGetReactionsForMessage,
+	)
+
+	// 9. get edit history (MSG-01)
+	m.server.AddTool(
+		mcp.NewTool("get_edit_history",
+			mcp.WithDescription("Retrieve the full edit timeline (old/new content per edit) for a message that has been edited."),
+			mcp.WithString("message_id",
+				mcp.Required(),
+				mcp.Description("message id"),
+			),
+		),
+		m.handleGetEditHistory,
+	)
+
+	// 10. get poll votes (MSG-04)
+	m.server.AddTool(
+		mcp.NewTool("get_poll_votes",
+			mcp.WithDescription("Retrieve per-voter vote breakdown for a poll creation message. Resolves encrypted option indices to option names."),
+			mcp.WithString("message_id",
+				mcp.Required(),
+				mcp.Description("poll creation message id"),
+			),
+		),
+		m.handleGetPollVotes,
+	)
+
+	// 11. get call log (EVENT-05)
+	m.server.AddTool(
+		mcp.NewTool("get_call_log",
+			mcp.WithDescription("Retrieve the call log for a WhatsApp chat — returns call events with caller, timestamp, type, reason."),
+			mcp.WithString("chat_jid",
+				mcp.Required(),
+				mcp.Description("chat JID from find_chat"),
+			),
+			mcp.WithNumber("limit",
+				mcp.Description("max events to return (default 50, max 200)"),
+			),
+		),
+		m.handleGetCallLog,
+	)
+
+	// 12. get chat receipts (EVENT-01)
+	m.server.AddTool(
+		mcp.NewTool("get_chat_receipts",
+			mcp.WithDescription("Retrieve delivery/read/played receipts for a specific message."),
+			mcp.WithString("message_id",
+				mcp.Required(),
+				mcp.Description("message id"),
+			),
+		),
+		m.handleGetChatReceipts,
+	)
 }
