@@ -89,6 +89,21 @@ type Receipt struct {
 	ReceivedAt   time.Time
 }
 
+// CallLogEntry is one persisted call lifecycle event (EVENT-05). Rows are
+// keyed by CallID; writes are UPSERT so subsequent transitions (offer ->
+// accept -> terminate) for the same call overwrite the prior row rather
+// than duplicate. EventType is one of: "offer" | "accept" | "terminate" |
+// "reject" | "offer_notice" | "relay_latency". Reason is populated only on
+// terminate (whatsmeow supplies the hangup reason there).
+type CallLogEntry struct {
+	CallID    string
+	ChatJID   string
+	CallerJID string
+	EventType string
+	Reason    string
+	Timestamp time.Time
+}
+
 // PendingMutation is a staged edit/revoke/reaction/poll-vote whose target
 // message has not yet been stored (MSG-13). The orphan-mutation drain
 // mechanism looks entries up by TargetMessageID on every SaveMessage call
@@ -145,6 +160,9 @@ type Repository interface {
 	// Receipts (EVENT-01)
 	SaveReceipt(ctx context.Context, r Receipt) error
 	GetReceiptsForMessage(ctx context.Context, messageID string) ([]Receipt, error)
+	// Call log (EVENT-05)
+	SaveCallEvent(ctx context.Context, e CallLogEntry) error
+	ListCallLog(ctx context.Context, chatJID string, limit int) ([]CallLogEntry, error)
 	// Pending mutations (MSG-13 — orphan edit/revoke/reaction/poll_vote storage)
 	SavePendingMutation(ctx context.Context, m PendingMutation) error
 	DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error)
@@ -892,6 +910,53 @@ func (r *repository) GetReceiptsForMessage(ctx context.Context, messageID string
 	out := make([]Receipt, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, fromRowReceipt(row))
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Call log (EVENT-05)
+// ============================================================================
+
+// fromRowCallLog converts a sqlc ListCallLogRow into the domain CallLogEntry,
+// translating Unix seconds to time.Time and the nullable reason to a plain
+// string (empty when null).
+func fromRowCallLog(row sqlcgen.ListCallLogRow) CallLogEntry {
+	return CallLogEntry{
+		CallID:    row.CallID,
+		ChatJID:   row.ChatJid,
+		CallerJID: row.CallerJid,
+		EventType: row.EventType,
+		Reason:    row.Reason.String,
+		Timestamp: time.Unix(row.Timestamp, 0),
+	}
+}
+
+func (r *repository) SaveCallEvent(ctx context.Context, e CallLogEntry) error {
+	if err := r.q.SaveCallEvent(ctx, sqlcgen.SaveCallEventParams{
+		CallID:    e.CallID,
+		ChatJid:   e.ChatJID,
+		CallerJid: e.CallerJID,
+		EventType: e.EventType,
+		Reason:    sql.NullString{String: e.Reason, Valid: e.Reason != ""},
+		Timestamp: e.Timestamp.Unix(),
+	}); err != nil {
+		return fmt.Errorf("messaging: save call event: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) ListCallLog(ctx context.Context, chatJID string, limit int) ([]CallLogEntry, error) {
+	rows, err := r.q.ListCallLog(ctx, sqlcgen.ListCallLogParams{
+		ChatJid: chatJID,
+		Limit:   int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: list call log: %w", err)
+	}
+	out := make([]CallLogEntry, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, fromRowCallLog(row))
 	}
 	return out, nil
 }

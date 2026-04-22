@@ -113,6 +113,8 @@ func (c *Client) dispatch(evt Event) {
 		c.handleGroupMemberEvent(v)
 	case GroupMetaEvent:
 		c.handleGroupMetaEvent(v)
+	case CallEvent:
+		c.handleCall(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:

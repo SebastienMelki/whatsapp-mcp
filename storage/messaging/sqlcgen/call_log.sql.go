@@ -11,13 +11,11 @@ import (
 )
 
 const listCallLog = `-- name: ListCallLog :many
-);
-
 SELECT call_id, chat_jid, caller_jid, event_type, reason, timestamp
 FROM call_log
 WHERE chat_jid = ?
 ORDER BY timestamp DESC
-LIMIT
+LIMIT ?
 `
 
 type ListCallLogParams struct {
@@ -66,9 +64,13 @@ func (q *Queries) ListCallLog(ctx context.Context, arg ListCallLogParams) ([]Lis
 
 const saveCallEvent = `-- name: SaveCallEvent :exec
 
-INSERT OR REPLACE INTO call_log
+INSERT INTO call_log
   (call_id, chat_jid, caller_jid, event_type, reason, timestamp)
-VALUES (?, ?, ?, ?, ?,
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(call_id) DO UPDATE SET
+    event_type = excluded.event_type,
+    reason = excluded.reason,
+    timestamp = excluded.timestamp
 `
 
 type SaveCallEventParams struct {
@@ -80,8 +82,9 @@ type SaveCallEventParams struct {
 	Timestamp int64
 }
 
-// Queries for the call_log table (EVENT-05). Skeleton bodies only — wired into
-// repository methods in subsequent Phase 5 plans.
+// Queries for the call_log table (EVENT-05). UPSERT on call_id allows state
+// transitions (offer -> accept -> terminate) for the same call to overwrite
+// the latest row rather than duplicate.
 func (q *Queries) SaveCallEvent(ctx context.Context, arg SaveCallEventParams) error {
 	_, err := q.db.ExecContext(ctx, saveCallEvent,
 		arg.CallID,

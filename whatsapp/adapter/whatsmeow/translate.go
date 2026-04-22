@@ -108,6 +108,21 @@ func (a *Adapter) rawEventHandler(raw any) {
 		}
 	case *events.ChatPresence:
 		evt = translatePresence(v)
+	case *events.CallOffer:
+		evt = callEventFromBasic(v.BasicCallMeta, "offer", "")
+	case *events.CallAccept:
+		evt = callEventFromBasic(v.BasicCallMeta, "accept", "")
+	case *events.CallTerminate:
+		evt = callEventFromBasic(v.BasicCallMeta, "terminate", v.Reason)
+	case *events.CallReject:
+		evt = callEventFromBasic(v.BasicCallMeta, "reject", "")
+	case *events.CallOfferNotice:
+		evt = callEventFromBasic(v.BasicCallMeta, "offer_notice", "")
+	case *events.CallRelayLatency:
+		evt = callEventFromBasic(v.BasicCallMeta, "relay_latency", "")
+	case *events.CallPreAccept, *events.CallTransport, *events.UnknownCallEvent:
+		// Internal call-protocol detail; not surfaced as a domain event.
+		return
 	default:
 		// unhandled whatsmeow event — intentional no-op for Phase 3.
 		return
@@ -317,6 +332,22 @@ func translateReceipt(v *events.Receipt) whatsapp.Event {
 		MessageIDs: msgIDs,
 		Timestamp:  v.Timestamp,
 		Type:       typ,
+	}
+}
+
+// callEventFromBasic builds a domain whatsapp.CallEvent from the common
+// types.BasicCallMeta carried by every whatsmeow call event (offer / accept /
+// terminate / reject / offer_notice / relay_latency). The typ / reason args
+// select the CallEvent.Type and optional Reason (populated only for
+// terminate).
+func callEventFromBasic(m types.BasicCallMeta, typ, reason string) whatsapp.CallEvent {
+	return whatsapp.CallEvent{
+		CallID:    m.CallID,
+		ChatJID:   wrapJID(m.From),
+		CallerJID: wrapJID(m.CallCreator),
+		Timestamp: m.Timestamp,
+		Type:      typ,
+		Reason:    reason,
 	}
 }
 
