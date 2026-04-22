@@ -551,3 +551,75 @@ func TestHandleMessage_SkipsPollMessageType(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, got, "poll messages must not be persisted")
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5 Plan 10 — MSG-08 contact / MSG-09 location persistence.
+// ---------------------------------------------------------------------------
+
+func TestContactMessagePersistsVCard(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_020_000, 0).UTC()
+	vcard := "BEGIN:VCARD\nVERSION:3.0\nFN:John Doe\nTEL:+15551234\nEND:VCARD"
+
+	msg := whatsapptest.NewTextMessageEvent("MSG_VCARD_1", chatJID, chatJID, "[Contact: John Doe]", ts)
+	msg.MessageType = "vcard"
+	msg.VCardContent = vcard
+
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_VCARD_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, vcard, got.VCardContent)
+	require.Equal(t, "vcard", got.MessageType)
+}
+
+func TestLocationMessagePersistsCoords(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_021_000, 0).UTC()
+
+	msg := whatsapptest.NewTextMessageEvent("MSG_LOC_1", chatJID, chatJID, "[Location]", ts)
+	msg.MessageType = "location"
+	msg.LocationLat = 37.7749
+	msg.LocationLng = -122.4194
+	msg.LocationName = "San Francisco"
+	msg.LocationAddress = "CA, USA"
+
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_LOC_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.InDelta(t, 37.7749, got.LocationLat, 1e-9)
+	require.InDelta(t, -122.4194, got.LocationLng, 1e-9)
+	require.Equal(t, "San Francisco", got.LocationName)
+	require.Equal(t, "CA, USA", got.LocationAddress)
+}
+
+func TestLiveLocationMessageType(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_022_000, 0).UTC()
+
+	msg := whatsapptest.NewTextMessageEvent("MSG_LIVE_1", chatJID, chatJID, "[Live Location]", ts)
+	msg.MessageType = "live_location"
+	msg.LocationLat = 40.0
+	msg.LocationLng = -73.0
+
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_LIVE_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "live_location", got.MessageType)
+	require.InDelta(t, 40.0, got.LocationLat, 1e-9)
+	require.InDelta(t, -73.0, got.LocationLng, 1e-9)
+}
