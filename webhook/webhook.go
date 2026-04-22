@@ -143,8 +143,9 @@ func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error 
 	payload := m.buildMessagePayload(msg)
 
 	for _, wh := range regs {
-		// Filter by event types
-		if !contains(wh.EventTypes, "message") {
+		// Filter by event types using prefix-match semantics: a consumer
+		// registered with "message" receives all "message.*" events.
+		if !matchesEventType(wh.EventTypes, payload.EventType) {
 			continue
 		}
 
@@ -253,6 +254,21 @@ func (m *WebhookManager) worker(id int) {
 func contains(slice []string, item string) bool {
 	for _, s := range slice {
 		if s == item {
+			return true
+		}
+	}
+	return false
+}
+
+// matchesEventType implements the prefix-match filter semantics documented in
+// CLAUDE.md: a consumer registered with "message" receives all "message.*"
+// events. A registered entry matches eventType if it equals eventType
+// exactly, or if eventType begins with the registered entry followed by a
+// "." (e.g. registered "message" matches "message.received",
+// "message.reaction", etc.).
+func matchesEventType(registered []string, eventType string) bool {
+	for _, r := range registered {
+		if r == eventType || strings.HasPrefix(eventType, r+".") {
 			return true
 		}
 	}
