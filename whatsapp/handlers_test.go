@@ -36,7 +36,7 @@ func TestHistoryDownloadPool_RespectsPoolSize(t *testing.T) {
 		callCount atomic.Int32
 	)
 
-	fakeDownload := func(ctx context.Context, meta *messaging.MediaMetadata) error {
+	fakeDownload := func(ctx context.Context, _ *messaging.MediaMetadata) error {
 		callCount.Add(1)
 		n := active.Add(1)
 		defer active.Add(-1)
