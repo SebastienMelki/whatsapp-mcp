@@ -1,0 +1,716 @@
+// Package messaging provides the messaging domain's storage boundary.
+// Upper layers (mcp/, whatsapp/, webhook/) depend on the Repository interface
+// defined here — never on *sql.DB or sqlcgen types directly.
+package messaging
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"whatsapp-mcp/storage/messaging/sqlcgen"
+)
+
+// Message represents a WhatsApp message.
+// Field shape mirrors the legacy storage.Message for caller compatibility.
+type Message struct {
+	ID          string
+	ChatJID     string // Canonical JID
+	SenderJID   string // Canonical JID
+	Text        string
+	Timestamp   time.Time
+	IsFromMe    bool
+	MessageType string
+}
+
+// MessageWithNames represents a message with sender and chat names from the database view.
+// Field shape mirrors the legacy storage.MessageWithNames for caller compatibility.
+type MessageWithNames struct {
+	Message
+	SenderPushName    string         // Current WhatsApp display name (from push_names table)
+	SenderContactName string         // Current saved contact name (from chats table)
+	ChatName          string         // Current chat name (for display)
+	MediaMetadata     *MediaMetadata // Associated media metadata (null if no media)
+}
+
+// Chat represents a WhatsApp conversation.
+// Field shape mirrors the legacy storage.Chat for caller compatibility.
+type Chat struct {
+	JID             string // canonical JID (required)
+	PushName        string // sender's WhatsApp display name
+	ContactName     string // saved contact name
+	LastMessageTime time.Time
+	UnreadCount     int
+	IsGroup         bool
+}
+
+// MediaMetadata represents metadata for a media file attached to a message.
+// Field shape mirrors the legacy storage.MediaMetadata for caller compatibility.
+type MediaMetadata struct {
+	MessageID         string
+	FilePath          string // relative path from data/media/ (empty if not downloaded)
+	FileName          string
+	FileSize          int64
+	MimeType          string
+	Width             *int
+	Height            *int
+	Duration          *int
+	MediaKey          []byte
+	DirectPath        string
+	FileSHA256        []byte // capitalized SHA to match legacy shape
+	FileEncSHA256     []byte
+	DownloadStatus    string // pending, downloaded, failed, expired
+	DownloadTimestamp *time.Time
+	DownloadError     string
+	CreatedAt         time.Time
+}
+
+// Repository is the messaging domain's storage boundary.
+// Upper layers (mcp/, whatsapp/, webhook/) depend on this interface — never on *sql.DB or sqlcgen types.
+type Repository interface {
+	// Message CRUD
+	SaveMessage(ctx context.Context, msg Message) error
+	SaveBulk(ctx context.Context, msgs []Message) error
+	GetMessageByID(ctx context.Context, id string) (*Message, error)
+	GetOldestMessage(ctx context.Context, chatJID string) (*Message, error)
+	GetChatMessages(ctx context.Context, chatJID string, limit, offset int) ([]Message, error)
+	GetChatMessagesOlderThan(ctx context.Context, chatJID string, t time.Time, limit int) ([]MessageWithNames, error)
+	GetChatMessagesWithNames(ctx context.Context, chatJID string, limit, offset int) ([]MessageWithNames, error)
+	SearchMessages(ctx context.Context, q string, limit int) ([]Message, error)
+	SearchMessagesWithNames(ctx context.Context, q string, limit int) ([]MessageWithNames, error)
+	// Chat CRUD
+	GetChatByJID(ctx context.Context, jid string) (*Chat, error)
+	SaveChat(ctx context.Context, c Chat) error
+	ListChats(ctx context.Context, limit int) ([]Chat, error)
+	SearchChats(ctx context.Context, search string, limit int) ([]Chat, error)
+	// Push names
+	SavePushNames(ctx context.Context, names map[string]string) error
+	GetPushName(ctx context.Context, jid string) (string, error)
+	LoadAllPushNames(ctx context.Context) (map[string]string, error)
+	// Media metadata
+	SaveMediaMetadata(ctx context.Context, m MediaMetadata) error
+	GetMediaMetadata(ctx context.Context, msgID string) (*MediaMetadata, error)
+	UpdateDownloadStatus(ctx context.Context, msgID, status string, filePath *string, downloadErr error) error
+	ListMediaByType(ctx context.Context, mimePrefix string, limit int) ([]MediaMetadata, error)
+	GetMediaByChat(ctx context.Context, chatJID string, limit int) ([]MediaMetadata, error)
+	DeleteMediaMetadata(ctx context.Context, msgID string) error
+	// Dynamic (hand-written — STORAGE-04 exception in dynamic.go)
+	GetChatMessagesWithNamesFiltered(ctx context.Context, chatJID string, limit int, before, after *time.Time, senderJID string) ([]MessageWithNames, error)
+	SearchMessagesWithNamesFiltered(ctx context.Context, query string, useGlob bool, senderJID string, limit int) ([]MessageWithNames, error)
+	SearchChatsFiltered(ctx context.Context, search string, useGlob bool, limit int) ([]Chat, error)
+}
+
+type repository struct {
+	db *sql.DB
+	q  *sqlcgen.Queries
+}
+
+// NewRepository creates a new messaging repository backed by the given database.
+func NewRepository(db *sql.DB) Repository {
+	return &repository{db: db, q: sqlcgen.New(db)}
+}
+
+// Struct-wrap per D-21: sqlcgen field casing diverges (e.g. Sha vs SHA, Jid vs JID) and
+// Timestamp needs time.Unix() translation from Unix seconds. fromRow helpers keep the wrap
+// shallow — no translation-helpers package (D-09's anti-bloat intent preserved).
+
+func fromRowMessage(row sqlcgen.GetMessageByIDRow) Message {
+	return Message{
+		ID:          row.ID,
+		ChatJID:     row.ChatJid,
+		SenderJID:   row.SenderJid,
+		Text:        row.Text.String, // sql.NullString → string (empty if null)
+		Timestamp:   time.Unix(row.Timestamp, 0),
+		IsFromMe:    row.IsFromMe,
+		MessageType: row.MessageType,
+	}
+}
+
+func fromRowMessageSimple(id, chatJID, senderJID, messageType string, text sql.NullString, timestamp int64, isFromMe bool) Message {
+	return Message{
+		ID:          id,
+		ChatJID:     chatJID,
+		SenderJID:   senderJID,
+		Text:        text.String,
+		Timestamp:   time.Unix(timestamp, 0),
+		IsFromMe:    isFromMe,
+		MessageType: messageType,
+	}
+}
+
+func fromRowChat(jid string, pushName, contactName sql.NullString, lastMessageTime sql.NullInt64, unreadCount sql.NullInt64, isGroup sql.NullBool) Chat {
+	var lmt time.Time
+	if lastMessageTime.Valid {
+		lmt = time.Unix(lastMessageTime.Int64, 0)
+	}
+	return Chat{
+		JID:             jid,
+		PushName:        pushName.String,
+		ContactName:     contactName.String,
+		LastMessageTime: lmt,
+		UnreadCount:     int(unreadCount.Int64),
+		IsGroup:         isGroup.Bool,
+	}
+}
+
+func fromRowMessageWithNames(
+	id, chatJID, senderJID string,
+	senderPushName, senderContactName, chatName string,
+	text sql.NullString,
+	timestamp int64,
+	isFromMe bool,
+	messageType string,
+	mediaFilePath, mediaFileName, mediaMimeType sql.NullString,
+	mediaFileSize, mediaWidth, mediaHeight, mediaDuration sql.NullInt64,
+	mediaDownloadStatus, mediaDownloadError sql.NullString,
+	mediaDownloadTimestamp sql.NullInt64,
+) MessageWithNames {
+	msg := MessageWithNames{
+		Message: Message{
+			ID:          id,
+			ChatJID:     chatJID,
+			SenderJID:   senderJID,
+			Text:        text.String,
+			Timestamp:   time.Unix(timestamp, 0),
+			IsFromMe:    isFromMe,
+			MessageType: messageType,
+		},
+		SenderPushName:    senderPushName,
+		SenderContactName: senderContactName,
+		ChatName:          chatName,
+	}
+
+	// populate media metadata if present (file_name + mime_type both required to be valid)
+	if mediaFileName.Valid && mediaMimeType.Valid {
+		meta := &MediaMetadata{
+			MessageID:      id,
+			FileName:       mediaFileName.String,
+			MimeType:       mediaMimeType.String,
+			FileSize:       mediaFileSize.Int64,
+			DownloadStatus: "pending",
+		}
+		if mediaFilePath.Valid {
+			meta.FilePath = mediaFilePath.String
+		}
+		if mediaWidth.Valid {
+			w := int(mediaWidth.Int64)
+			meta.Width = &w
+		}
+		if mediaHeight.Valid {
+			h := int(mediaHeight.Int64)
+			meta.Height = &h
+		}
+		if mediaDuration.Valid {
+			d := int(mediaDuration.Int64)
+			meta.Duration = &d
+		}
+		if mediaDownloadStatus.Valid {
+			meta.DownloadStatus = mediaDownloadStatus.String
+		}
+		if mediaDownloadTimestamp.Valid {
+			ts := time.Unix(mediaDownloadTimestamp.Int64, 0)
+			meta.DownloadTimestamp = &ts
+		}
+		if mediaDownloadError.Valid {
+			meta.DownloadError = mediaDownloadError.String
+		}
+		msg.MediaMetadata = meta
+	}
+
+	return msg
+}
+
+func fromRowMediaMetadata(row sqlcgen.MediaMetadatum) MediaMetadata {
+	meta := MediaMetadata{
+		MessageID:      row.MessageID,
+		FileName:       row.FileName,
+		FileSize:       row.FileSize,
+		MimeType:       row.MimeType,
+		MediaKey:       row.MediaKey,
+		FileSHA256:     row.FileSha256,     // map FileSha256 → FileSHA256 (D-21 casing fix)
+		FileEncSHA256:  row.FileEncSha256,  // map FileEncSha256 → FileEncSHA256 (D-21 casing fix)
+		DownloadStatus: row.DownloadStatus,
+	}
+	if row.FilePath.Valid {
+		meta.FilePath = row.FilePath.String
+	}
+	if row.DirectPath.Valid {
+		meta.DirectPath = row.DirectPath.String
+	}
+	if row.Width.Valid {
+		w := int(row.Width.Int64)
+		meta.Width = &w
+	}
+	if row.Height.Valid {
+		h := int(row.Height.Int64)
+		meta.Height = &h
+	}
+	if row.Duration.Valid {
+		d := int(row.Duration.Int64)
+		meta.Duration = &d
+	}
+	if row.DownloadTimestamp.Valid {
+		ts := time.Unix(row.DownloadTimestamp.Int64, 0)
+		meta.DownloadTimestamp = &ts
+	}
+	if row.DownloadError.Valid {
+		meta.DownloadError = row.DownloadError.String
+	}
+	if row.CreatedAt.Valid {
+		meta.CreatedAt = row.CreatedAt.Time
+	}
+	return meta
+}
+
+// ============================================================================
+// Message methods
+// ============================================================================
+
+func (r *repository) SaveMessage(ctx context.Context, msg Message) error {
+	if err := r.q.SaveMessage(ctx, sqlcgen.SaveMessageParams{
+		ID:          msg.ID,
+		ChatJid:     msg.ChatJID,
+		SenderJid:   msg.SenderJID,
+		Text:        sql.NullString{String: msg.Text, Valid: msg.Text != ""},
+		Timestamp:   msg.Timestamp.Unix(),
+		IsFromMe:    msg.IsFromMe,
+		MessageType: msg.MessageType,
+	}); err != nil {
+		return fmt.Errorf("messaging: save message: %w", err)
+	}
+	return nil
+}
+
+// SaveBulk saves multiple messages in a single transaction per D-04 (internal tx — not public).
+func (r *repository) SaveBulk(ctx context.Context, messages []Message) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("messaging: begin bulk tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := r.q.WithTx(tx)
+	for _, msg := range messages {
+		if err := qtx.SaveMessage(ctx, sqlcgen.SaveMessageParams{
+			ID:          msg.ID,
+			ChatJid:     msg.ChatJID,
+			SenderJid:   msg.SenderJID,
+			Text:        sql.NullString{String: msg.Text, Valid: msg.Text != ""},
+			Timestamp:   msg.Timestamp.Unix(),
+			IsFromMe:    msg.IsFromMe,
+			MessageType: msg.MessageType,
+		}); err != nil {
+			return fmt.Errorf("messaging: bulk insert message %s: %w", msg.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *repository) GetMessageByID(ctx context.Context, id string) (*Message, error) {
+	row, err := r.q.GetMessageByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("messaging: get message by id: %w", err)
+	}
+	m := fromRowMessage(row)
+	return &m, nil
+}
+
+func (r *repository) GetOldestMessage(ctx context.Context, chatJID string) (*Message, error) {
+	row, err := r.q.GetOldestMessage(ctx, chatJID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("messaging: get oldest message: %w", err)
+	}
+	m := fromRowMessageSimple(row.ID, row.ChatJid, row.SenderJid, row.MessageType, row.Text, row.Timestamp, row.IsFromMe)
+	return &m, nil
+}
+
+func (r *repository) GetChatMessages(ctx context.Context, chatJID string, limit, offset int) ([]Message, error) {
+	rows, err := r.q.GetChatMessages(ctx, sqlcgen.GetChatMessagesParams{
+		ChatJid: chatJID,
+		Limit:   int64(limit),
+		Offset:  int64(offset),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get chat messages: %w", err)
+	}
+	msgs := make([]Message, 0, len(rows))
+	for _, row := range rows {
+		msgs = append(msgs, fromRowMessageSimple(row.ID, row.ChatJid, row.SenderJid, row.MessageType, row.Text, row.Timestamp, row.IsFromMe))
+	}
+	return msgs, nil
+}
+
+func (r *repository) GetChatMessagesOlderThan(ctx context.Context, chatJID string, t time.Time, limit int) ([]MessageWithNames, error) {
+	rows, err := r.q.GetChatMessagesOlderThan(ctx, sqlcgen.GetChatMessagesOlderThanParams{
+		ChatJid:   chatJID,
+		Timestamp: t.Unix(),
+		Limit:     int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get chat messages older than: %w", err)
+	}
+	result := make([]MessageWithNames, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, fromRowMessageWithNames(
+			row.ID, row.ChatJid, row.SenderJid,
+			row.SenderPushName, row.SenderContactName, row.ChatName,
+			row.Text, row.Timestamp, row.IsFromMe, row.MessageType,
+			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
+			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
+			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+		))
+	}
+	return result, nil
+}
+
+func (r *repository) GetChatMessagesWithNames(ctx context.Context, chatJID string, limit, offset int) ([]MessageWithNames, error) {
+	rows, err := r.q.GetChatMessagesWithNames(ctx, sqlcgen.GetChatMessagesWithNamesParams{
+		ChatJid: chatJID,
+		Limit:   int64(limit),
+		Offset:  int64(offset),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get chat messages with names: %w", err)
+	}
+	result := make([]MessageWithNames, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, fromRowMessageWithNames(
+			row.ID, row.ChatJid, row.SenderJid,
+			row.SenderPushName, row.SenderContactName, row.ChatName,
+			row.Text, row.Timestamp, row.IsFromMe, row.MessageType,
+			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
+			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
+			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+		))
+	}
+	return result, nil
+}
+
+func (r *repository) SearchMessages(ctx context.Context, q string, limit int) ([]Message, error) {
+	rows, err := r.q.SearchMessages(ctx, sqlcgen.SearchMessagesParams{
+		Text:  sql.NullString{String: "%" + q + "%", Valid: true},
+		Limit: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: search messages: %w", err)
+	}
+	msgs := make([]Message, 0, len(rows))
+	for _, row := range rows {
+		msgs = append(msgs, fromRowMessageSimple(row.ID, row.ChatJid, row.SenderJid, row.MessageType, row.Text, row.Timestamp, row.IsFromMe))
+	}
+	return msgs, nil
+}
+
+func (r *repository) SearchMessagesWithNames(ctx context.Context, q string, limit int) ([]MessageWithNames, error) {
+	rows, err := r.q.SearchMessagesWithNames(ctx, sqlcgen.SearchMessagesWithNamesParams{
+		Text:  sql.NullString{String: "%" + q + "%", Valid: true},
+		Limit: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: search messages with names: %w", err)
+	}
+	result := make([]MessageWithNames, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, fromRowMessageWithNames(
+			row.ID, row.ChatJid, row.SenderJid,
+			row.SenderPushName, row.SenderContactName, row.ChatName,
+			row.Text, row.Timestamp, row.IsFromMe, row.MessageType,
+			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
+			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
+			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+		))
+	}
+	return result, nil
+}
+
+// ============================================================================
+// Chat methods
+// ============================================================================
+
+func (r *repository) GetChatByJID(ctx context.Context, jid string) (*Chat, error) {
+	row, err := r.q.GetChatByJID(ctx, jid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("messaging: get chat by jid: %w", err)
+	}
+	c := fromRowChat(row.Jid, row.PushName, row.ContactName, row.LastMessageTime, row.UnreadCount, row.IsGroup)
+	return &c, nil
+}
+
+func (r *repository) SaveChat(ctx context.Context, c Chat) error {
+	if c.JID == "" {
+		return fmt.Errorf("messaging: chat JID cannot be empty")
+	}
+	if err := r.q.SaveChat(ctx, sqlcgen.SaveChatParams{
+		Jid:             c.JID,
+		PushName:        sql.NullString{String: c.PushName, Valid: c.PushName != ""},
+		ContactName:     sql.NullString{String: c.ContactName, Valid: c.ContactName != ""},
+		LastMessageTime: sql.NullInt64{Int64: c.LastMessageTime.Unix(), Valid: !c.LastMessageTime.IsZero()},
+		UnreadCount:     sql.NullInt64{Int64: int64(c.UnreadCount), Valid: true},
+		IsGroup:         sql.NullBool{Bool: c.IsGroup, Valid: true},
+	}); err != nil {
+		return fmt.Errorf("messaging: save chat: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) ListChats(ctx context.Context, limit int) ([]Chat, error) {
+	rows, err := r.q.ListChats(ctx, int64(limit))
+	if err != nil {
+		return nil, fmt.Errorf("messaging: list chats: %w", err)
+	}
+	chats := make([]Chat, 0, len(rows))
+	for _, row := range rows {
+		chats = append(chats, fromRowChat(row.Jid, row.PushName, row.ContactName, row.LastMessageTime, row.UnreadCount, row.IsGroup))
+	}
+	return chats, nil
+}
+
+func (r *repository) SearchChats(ctx context.Context, search string, limit int) ([]Chat, error) {
+	pattern := "%" + search + "%"
+	rows, err := r.q.SearchChats(ctx, sqlcgen.SearchChatsParams{
+		PushName:    sql.NullString{String: pattern, Valid: true},
+		ContactName: sql.NullString{String: pattern, Valid: true},
+		Jid:         pattern,
+		Limit:       int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: search chats: %w", err)
+	}
+	chats := make([]Chat, 0, len(rows))
+	for _, row := range rows {
+		chats = append(chats, fromRowChat(row.Jid, row.PushName, row.ContactName, row.LastMessageTime, row.UnreadCount, row.IsGroup))
+	}
+	return chats, nil
+}
+
+// ============================================================================
+// Push name methods
+// ============================================================================
+
+// SavePushNames saves multiple push names in a single transaction per D-04 (internal tx).
+func (r *repository) SavePushNames(ctx context.Context, names map[string]string) error {
+	if len(names) == 0 {
+		return nil
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("messaging: begin push names tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := r.q.WithTx(tx)
+	now := time.Now().Unix()
+	for jid, pushName := range names {
+		if err := qtx.UpsertPushName(ctx, sqlcgen.UpsertPushNameParams{
+			Jid:       jid,
+			PushName:  pushName,
+			UpdatedAt: now,
+		}); err != nil {
+			return fmt.Errorf("messaging: upsert push name for %s: %w", jid, err)
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *repository) GetPushName(ctx context.Context, jid string) (string, error) {
+	name, err := r.q.GetPushName(ctx, jid)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil // not found — preserve legacy empty-string semantic
+		}
+		return "", fmt.Errorf("messaging: get push name: %w", err)
+	}
+	return name, nil
+}
+
+func (r *repository) LoadAllPushNames(ctx context.Context) (map[string]string, error) {
+	rows, err := r.q.ListAllPushNames(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: load all push names: %w", err)
+	}
+	names := make(map[string]string, len(rows))
+	for _, row := range rows {
+		names[row.Jid] = row.PushName
+	}
+	return names, nil
+}
+
+// ============================================================================
+// Media metadata methods
+// ============================================================================
+
+func (r *repository) SaveMediaMetadata(ctx context.Context, m MediaMetadata) error {
+	var downloadTimestamp sql.NullInt64
+	if m.DownloadTimestamp != nil {
+		downloadTimestamp = sql.NullInt64{Int64: m.DownloadTimestamp.Unix(), Valid: true}
+	}
+	if err := r.q.SaveMediaMetadata(ctx, sqlcgen.SaveMediaMetadataParams{
+		MessageID:         m.MessageID,
+		FileName:          m.FileName,
+		FileSize:          m.FileSize,
+		MimeType:          m.MimeType,
+		Width:             nullInt64PtrInt(m.Width),
+		Height:            nullInt64PtrInt(m.Height),
+		Duration:          nullInt64PtrInt(m.Duration),
+		MediaKey:          m.MediaKey,
+		DirectPath:        sql.NullString{String: m.DirectPath, Valid: m.DirectPath != ""},
+		FileSha256:        m.FileSHA256,
+		FileEncSha256:     m.FileEncSHA256,
+		FilePath:          sql.NullString{String: m.FilePath, Valid: m.FilePath != ""},
+		DownloadStatus:    m.DownloadStatus,
+		DownloadTimestamp: downloadTimestamp,
+		DownloadError:     sql.NullString{String: m.DownloadError, Valid: m.DownloadError != ""},
+	}); err != nil {
+		return fmt.Errorf("messaging: save media metadata: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetMediaMetadata(ctx context.Context, msgID string) (*MediaMetadata, error) {
+	row, err := r.q.GetMediaMetadata(ctx, msgID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("messaging: get media metadata: %w", err)
+	}
+	m := fromRowMediaMetadata(row)
+	return &m, nil
+}
+
+func (r *repository) UpdateDownloadStatus(ctx context.Context, msgID, status string, filePath *string, downloadErr error) error {
+	params := sqlcgen.UpdateDownloadStatusParams{
+		MessageID:         msgID,
+		DownloadStatus:    status,
+		DownloadTimestamp: sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+	}
+	if filePath != nil {
+		params.FilePath = sql.NullString{String: *filePath, Valid: true}
+	}
+	if downloadErr != nil {
+		params.DownloadError = sql.NullString{String: downloadErr.Error(), Valid: true}
+	}
+	if err := r.q.UpdateDownloadStatus(ctx, params); err != nil {
+		return fmt.Errorf("messaging: update download status: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) ListMediaByType(ctx context.Context, mimePrefix string, limit int) ([]MediaMetadata, error) {
+	rows, err := r.q.ListMediaByType(ctx, sqlcgen.ListMediaByTypeParams{
+		MimeType: mimePrefix + "%",
+		Limit:    int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: list media by type: %w", err)
+	}
+	result := make([]MediaMetadata, 0, len(rows))
+	for _, row := range rows {
+		meta := MediaMetadata{
+			MessageID:      row.MessageID,
+			FileName:       row.FileName,
+			FileSize:       row.FileSize,
+			MimeType:       row.MimeType,
+			DownloadStatus: row.DownloadStatus,
+		}
+		if row.FilePath.Valid {
+			meta.FilePath = row.FilePath.String
+		}
+		if row.Width.Valid {
+			w := int(row.Width.Int64)
+			meta.Width = &w
+		}
+		if row.Height.Valid {
+			h := int(row.Height.Int64)
+			meta.Height = &h
+		}
+		if row.Duration.Valid {
+			d := int(row.Duration.Int64)
+			meta.Duration = &d
+		}
+		if row.DownloadTimestamp.Valid {
+			ts := time.Unix(row.DownloadTimestamp.Int64, 0)
+			meta.DownloadTimestamp = &ts
+		}
+		if row.DownloadError.Valid {
+			meta.DownloadError = row.DownloadError.String
+		}
+		result = append(result, meta)
+	}
+	return result, nil
+}
+
+func (r *repository) GetMediaByChat(ctx context.Context, chatJID string, limit int) ([]MediaMetadata, error) {
+	rows, err := r.q.GetMediaByChat(ctx, sqlcgen.GetMediaByChatParams{
+		ChatJid: chatJID,
+		Limit:   int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get media by chat: %w", err)
+	}
+	result := make([]MediaMetadata, 0, len(rows))
+	for _, row := range rows {
+		meta := MediaMetadata{
+			MessageID:      row.MessageID,
+			FileName:       row.FileName,
+			FileSize:       row.FileSize,
+			MimeType:       row.MimeType,
+			DownloadStatus: row.DownloadStatus,
+		}
+		if row.FilePath.Valid {
+			meta.FilePath = row.FilePath.String
+		}
+		if row.Width.Valid {
+			w := int(row.Width.Int64)
+			meta.Width = &w
+		}
+		if row.Height.Valid {
+			h := int(row.Height.Int64)
+			meta.Height = &h
+		}
+		if row.Duration.Valid {
+			d := int(row.Duration.Int64)
+			meta.Duration = &d
+		}
+		if row.DownloadTimestamp.Valid {
+			ts := time.Unix(row.DownloadTimestamp.Int64, 0)
+			meta.DownloadTimestamp = &ts
+		}
+		if row.DownloadError.Valid {
+			meta.DownloadError = row.DownloadError.String
+		}
+		result = append(result, meta)
+	}
+	return result, nil
+}
+
+func (r *repository) DeleteMediaMetadata(ctx context.Context, msgID string) error {
+	if err := r.q.DeleteMediaMetadata(ctx, msgID); err != nil {
+		return fmt.Errorf("messaging: delete media metadata: %w", err)
+	}
+	return nil
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+// nullInt64PtrInt converts a *int to sql.NullInt64.
+func nullInt64PtrInt(p *int) sql.NullInt64 {
+	if p == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: int64(*p), Valid: true}
+}
