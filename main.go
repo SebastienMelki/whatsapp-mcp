@@ -37,6 +37,8 @@ import (
 	"whatsapp-mcp/mcp"
 	"whatsapp-mcp/paths"
 	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
+	"whatsapp-mcp/storage/webhooks"
 	"whatsapp-mcp/webhook"
 	"whatsapp-mcp/whatsapp"
 
@@ -101,23 +103,22 @@ func main() {
 	}
 	defer db.Close()
 
-	store := storage.NewMessageStore(db)
+	msgRepo := messaging.NewRepository(db)
 	log.Println("Message storage initialized")
 
-	mediaStore := storage.NewMediaStore(db)
-	log.Println("Media storage initialized")
+	whRepo := webhooks.NewRepository(db)
+	log.Println("Webhook storage initialized")
 
 	// initialize webhook system
 	webhookConfig := webhook.LoadConfig()
-	webhookStore := storage.NewWebhookStore(db)
 	webhookLogger := log.New(os.Stdout, "[WEBHOOK] ", log.LstdFlags)
-	webhookManager := webhook.NewWebhookManager(webhookStore, webhookConfig, webhookLogger)
+	webhookManager := webhook.NewWebhookManager(whRepo, webhookConfig, webhookLogger)
 
 	// Register primary webhook from env var if configured.
 	// Note: Changing WEBHOOK_URL and restarting will update the existing "system:primary" webhook.
 	// The old URL will be replaced. To use multiple webhooks, register them via the API instead.
 	if webhookConfig.PrimaryURL != "" {
-		primaryWebhook := storage.WebhookRegistration{
+		primaryWebhook := webhooks.Registration{
 			ID:         "system:primary",
 			URL:        webhookConfig.PrimaryURL,
 			EventTypes: []string{"message"},
@@ -126,7 +127,7 @@ func main() {
 			UpdatedAt:  time.Now(),
 		}
 		// Use upsert to create or update the primary webhook
-		if err := webhookStore.UpsertWebhook(primaryWebhook); err != nil {
+		if err := whRepo.UpsertWebhook(context.Background(), primaryWebhook); err != nil {
 			log.Printf("Warning: Failed to register primary webhook: %v", err)
 		} else {
 			log.Println("Primary webhook registered from WEBHOOK_URL")
@@ -137,7 +138,7 @@ func main() {
 	log.Println("Webhook manager started")
 
 	// initialize WhatsApp client
-	waClient, err := whatsapp.NewClient(store, mediaStore, webhookManager, logLevel)
+	waClient, err := whatsapp.NewClient(msgRepo, webhookManager, logLevel)
 	if err != nil {
 		log.Fatal("Failed to create WhatsApp client:", err)
 	}
@@ -173,7 +174,7 @@ func main() {
 	}
 
 	// initialize MCP server
-	mcpServer := mcp.NewMCPServer(waClient, store, mediaStore, timezone)
+	mcpServer := mcp.NewMCPServer(waClient, msgRepo, timezone)
 	log.Println("MCP server initialized")
 
 	mux := http.NewServeMux()
@@ -217,7 +218,7 @@ func main() {
 	})
 
 	// Webhook management API
-	webhookHandler := webhook.NewHandler(webhookManager, webhookStore, apiKey)
+	webhookHandler := webhook.NewHandler(webhookManager, whRepo, apiKey)
 
 	mux.HandleFunc("/api/webhooks", func(w http.ResponseWriter, r *http.Request) {
 		if !webhookHandler.ValidateAuth(r) {
