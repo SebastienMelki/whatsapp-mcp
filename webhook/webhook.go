@@ -7,11 +7,18 @@ import (
 	"sync"
 	"time"
 
+	"whatsapp-mcp/config"
 	"whatsapp-mcp/storage/messaging"
 	"whatsapp-mcp/storage/webhooks"
+	"whatsapp-mcp/whatsapp"
 
 	"github.com/google/uuid"
 )
+
+// Compile-time assertion that the package-local Config alias still resolves
+// to the central config.WebhookConfig type (plan 04-06). If the alias ever
+// drifts (accidental type redeclaration), this line fails to build.
+var _ config.WebhookConfig = config.WebhookConfig{}
 
 // Payload types (WebhookPayload, MessageEventData, MediaReference) and their
 // aliases (MessageReceivedPayload, MessageSentPayload) live in
@@ -19,10 +26,18 @@ import (
 // JSON examples).
 
 // deliveryTask represents a webhook delivery job.
+//
+// correlationID carries the ingress-side correlation id across the worker
+// goroutine boundary (Pitfall 6). worker() reconstructs a context that
+// contains this id via whatsapp.WithCorrelationID(m.ctx, task.correlationID)
+// before invoking deliverWebhook, so every delivery log line carries the
+// same correlation_id as the originating event — even though m.ctx is the
+// long-lived manager context and does not itself carry the id.
 type deliveryTask struct {
-	webhook webhooks.Registration
-	payload WebhookPayload
-	attempt int
+	webhook        webhooks.Registration
+	payload        WebhookPayload
+	attempt        int
+	correlationID  string
 }
 
 // Logger defines the logging interface for the webhook manager.
@@ -44,22 +59,44 @@ type WebhookManager struct {
 }
 
 // NewWebhookManager creates a new webhook manager.
-func NewWebhookManager(repo webhooks.Repository, config *Config, logger Logger) *WebhookManager {
+//
+// The HTTP client used for delivery is built by newSafeHTTPClient with the
+// production default resolver (nil → net.DefaultResolver.LookupIP). The
+// AllowPrivateTargets flag (cfg.AllowPrivateTargets, aka
+// config.WebhookConfig.AllowPrivateTargets, default false) disables the SSRF
+// blocklist for local development; when true, a WARN line is emitted at
+// startup.
+func NewWebhookManager(repo webhooks.Repository, cfg *Config, logger Logger) *WebhookManager {
+	return newWebhookManagerWithResolver(repo, cfg, logger, resolveAllowPrivateTargets(cfg, logger), nil)
+}
+
+// resolveAllowPrivateTargets reads the flag directly from the typed
+// config.WebhookConfig and emits a WARN line if the SSRF escape hatch is
+// active. Production callers populate this via config.Load(); tests set it
+// inline on the Config literal. Test seams that call
+// newWebhookManagerWithResolver bypass this helper and pass the flag
+// explicitly.
+func resolveAllowPrivateTargets(cfg *Config, logger Logger) bool {
+	if cfg.AllowPrivateTargets && logger != nil {
+		// WARN: private/internal targets enabled — intended for local dev only.
+		// Plan 04-07 migrates this to structured slog.
+		logger.Printf("WARN: WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS=true — webhook SSRF blocklist disabled")
+	}
+	return cfg.AllowPrivateTargets
+}
+
+// newWebhookManagerWithResolver is the test seam used by delivery_ssrf_test.go
+// to inject a stub resolver without mutating package state. Production code
+// reaches this through NewWebhookManager with resolver=nil.
+func newWebhookManagerWithResolver(repo webhooks.Repository, cfg *Config, logger Logger, allowPrivate bool, resolver ipResolver) *WebhookManager {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	httpClient := &http.Client{
-		Timeout: config.DeliveryTimeout,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-		},
-	}
+	httpClient := newSafeHTTPClient(cfg.DeliveryTimeout, allowPrivate, resolver)
 
 	return &WebhookManager{
 		repo:         repo,
-		config:       config,
-		deliveryChan: make(chan *deliveryTask, config.ChannelBufferSize),
+		config:       cfg,
+		deliveryChan: make(chan *deliveryTask, cfg.ChannelBufferSize),
 		httpClient:   httpClient,
 		ctx:          ctx,
 		cancel:       cancel,
@@ -132,11 +169,17 @@ func (m *WebhookManager) Emit(ctx context.Context, evt EventType, payload any) e
 // dispatch fans a constructed WebhookPayload out to every registered webhook
 // whose event_types filter matches. Used by both Emit (new canonical) and
 // EmitMessageEvent (deprecated shim).
-func (m *WebhookManager) dispatch(_ context.Context, payload WebhookPayload) error {
+//
+// The caller's correlation id (if any) is captured from ctx and stashed on
+// each deliveryTask so the worker pool can reattach it post-hand-off
+// (Pitfall 6).
+func (m *WebhookManager) dispatch(ctx context.Context, payload WebhookPayload) error {
 	regs, err := m.repo.ListWebhooks(m.ctx, true) // active only
 	if err != nil {
 		return err
 	}
+
+	correlationID := whatsapp.CorrelationIDFromContext(ctx)
 
 	eventTypeStr := string(payload.EventType)
 	for _, wh := range regs {
@@ -147,9 +190,10 @@ func (m *WebhookManager) dispatch(_ context.Context, payload WebhookPayload) err
 		}
 
 		task := &deliveryTask{
-			webhook: wh,
-			payload: payload,
-			attempt: 1,
+			webhook:       wh,
+			payload:       payload,
+			attempt:       1,
+			correlationID: correlationID,
 		}
 
 		select {
@@ -214,6 +258,12 @@ func buildMessagePayload(msg messaging.MessageWithNames) (EventType, MessageEven
 }
 
 // worker processes delivery tasks from the queue.
+//
+// Pitfall 6 guard: m.ctx is the long-lived manager context and does not carry
+// per-event correlation ids. Before invoking deliverWebhook we reconstruct a
+// child ctx carrying task.correlationID (captured at dispatch time) so every
+// downstream slog call site inside deliverWebhook surfaces the originating
+// event's correlation_id attribute.
 func (m *WebhookManager) worker(id int) {
 	defer m.wg.Done()
 
@@ -223,7 +273,8 @@ func (m *WebhookManager) worker(id int) {
 		select {
 		case task := <-m.deliveryChan:
 			m.log.Printf("Worker %d processing webhook %s", id, task.webhook.ID)
-			if err := m.deliverWebhook(task.webhook, task.payload, task.attempt); err != nil {
+			ctx := whatsapp.WithCorrelationID(m.ctx, task.correlationID)
+			if err := m.deliverWebhook(ctx, task.webhook, task.payload, task.attempt); err != nil {
 				// Schedule retry if attempts remain and backoff configuration is available
 				if task.attempt < m.config.MaxRetries && task.attempt < len(m.config.RetryBackoff) {
 					backoff := m.config.RetryBackoff[task.attempt]
@@ -283,5 +334,5 @@ func matchesEventType(registered []string, eventType string) bool {
 // TestDelivery sends a test webhook payload for manual testing purposes.
 // This is a synchronous operation that bypasses the worker queue.
 func (m *WebhookManager) TestDelivery(webhook webhooks.Registration, payload WebhookPayload) error {
-	return m.deliverWebhook(webhook, payload, 1)
+	return m.deliverWebhook(m.ctx, webhook, payload, 1)
 }

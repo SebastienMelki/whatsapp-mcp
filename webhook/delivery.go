@@ -3,34 +3,44 @@ package webhook
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"whatsapp-mcp/storage/webhooks"
+	"whatsapp-mcp/whatsapp"
 )
 
 // deliverWebhook sends a webhook payload via HTTP POST with retry logic.
-func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload WebhookPayload, attempt int) error {
-	m.log.Printf("Delivering webhook: webhook_id=%s payload_id=%s attempt=%d url=%s",
-		webhook.ID, payload.ID, attempt, redactURL(webhook.URL))
+//
+// ctx carries the correlation id for this delivery (stashed on deliveryTask
+// by dispatch and reattached by worker — Pitfall 6). Cancellation of the
+// underlying manager ctx is propagated via the child ctx passed in, so
+// Stop() still cancels in-flight POSTs (D-16).
+func (m *WebhookManager) deliverWebhook(ctx context.Context, webhook webhooks.Registration, payload WebhookPayload, attempt int) error {
+	logger := whatsapp.FromContext(ctx)
+	logger.Info("delivering webhook",
+		slog.String("webhook_id", webhook.ID),
+		slog.String("payload_id", payload.ID),
+		slog.Int("attempt", attempt),
+		slog.String("url", redactURL(webhook.URL)),
+	)
 
 	// Serialize payload to JSON
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
-		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to marshal payload: %w", err))
+		return m.recordFailure(ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to marshal payload: %w", err))
 	}
 
-	// Create HTTP request bound to the manager context so Stop() can cancel
-	// in-flight POSTs (D-16) instead of waiting for httpClient.Timeout.
-	req, err := http.NewRequestWithContext(m.ctx, http.MethodPost, webhook.URL, bytes.NewBuffer(jsonData))
+	// Create HTTP request bound to the per-delivery ctx so Stop() (which
+	// cancels m.ctx, the parent of ctx) can cancel in-flight POSTs (D-16)
+	// instead of waiting for httpClient.Timeout.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, webhook.URL, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to create request: %w", err))
+		return m.recordFailure(ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to create request: %w", err))
 	}
 
 	// Set headers
@@ -39,15 +49,17 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 	req.Header.Set("X-Webhook-ID", webhook.ID)
 	req.Header.Set("X-Event-ID", payload.ID)
 
-	// Calculate HMAC signature if secret is configured
+	// Attach Stripe-style HMAC signature if a secret is configured.
+	// The canonical signing input is "<unix>." + raw body bytes; see
+	// docs/webhook-signing.md for consumer verifier examples in Go, Node, and
+	// Python.
 	if webhook.Secret != "" {
-		signature := calculateSignature(jsonData, webhook.Secret)
-		req.Header.Set("X-Webhook-Signature", signature)
+		req.Header.Set("X-WA-Signature", SignPayload(jsonData, webhook.Secret, time.Now()))
 	}
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("request failed: %w", err))
+		return m.recordFailure(ctx, webhook, payload, attempt, 0, fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -56,13 +68,16 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 		// Read response body only for error reporting (with 1MB limit to prevent memory exhaustion)
 		limitedReader := io.LimitReader(resp.Body, 1024*1024)
 		body, _ := io.ReadAll(limitedReader)
-		return m.recordFailure(m.ctx, webhook, payload, attempt, resp.StatusCode,
+		return m.recordFailure(ctx, webhook, payload, attempt, resp.StatusCode,
 			fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body)))
 	}
 
 	// Success!
-	m.log.Printf("Webhook delivered successfully: webhook_id=%s payload_id=%s status=%d",
-		webhook.ID, payload.ID, resp.StatusCode)
+	logger.Info("webhook delivered",
+		slog.String("webhook_id", webhook.ID),
+		slog.String("payload_id", payload.ID),
+		slog.Int("status", resp.StatusCode),
+	)
 
 	// Record successful delivery
 	deliveryAttempt := webhooks.DeliveryAttempt{
@@ -75,17 +90,24 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 		AttemptedAt:   time.Now(),
 	}
 
-	if err := m.repo.RecordDelivery(m.ctx, deliveryAttempt); err != nil {
-		m.log.Printf("Warning: Failed to record successful delivery: %v", err)
+	if err := m.repo.RecordDelivery(ctx, deliveryAttempt); err != nil {
+		logger.Warn("failed to record successful delivery", slog.String("error", err.Error()))
 	}
 
 	return nil
 }
 
-// recordFailure logs a failed delivery attempt.
+// recordFailure logs a failed delivery attempt. ctx carries the correlation
+// id set by the worker (Pitfall 6) so the failure line shares the
+// correlation_id attribute with the delivery attempt log line.
 func (m *WebhookManager) recordFailure(ctx context.Context, webhook webhooks.Registration, payload WebhookPayload, attempt int, statusCode int, err error) error {
-	m.log.Printf("Webhook delivery failed: webhook_id=%s payload_id=%s attempt=%d error=%v",
-		webhook.ID, payload.ID, attempt, err)
+	logger := whatsapp.FromContext(ctx)
+	logger.Error("webhook delivery failed",
+		slog.String("webhook_id", webhook.ID),
+		slog.String("payload_id", payload.ID),
+		slog.Int("attempt", attempt),
+		slog.String("error", err.Error()),
+	)
 
 	deliveryAttempt := webhooks.DeliveryAttempt{
 		WebhookID:     webhook.ID,
@@ -99,15 +121,9 @@ func (m *WebhookManager) recordFailure(ctx context.Context, webhook webhooks.Reg
 	}
 
 	if dbErr := m.repo.RecordDelivery(ctx, deliveryAttempt); dbErr != nil {
-		m.log.Printf("Warning: Failed to record delivery failure: %v", dbErr)
+		logger.Warn("failed to record delivery failure", slog.String("error", dbErr.Error()))
 	}
 
 	return err
 }
 
-// calculateSignature computes HMAC-SHA256 signature for webhook authenticity.
-func calculateSignature(payload []byte, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(payload)
-	return hex.EncodeToString(mac.Sum(nil))
-}
