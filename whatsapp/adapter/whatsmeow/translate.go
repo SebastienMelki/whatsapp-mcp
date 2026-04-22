@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
 	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -26,7 +27,51 @@ func (a *Adapter) rawEventHandler(raw any) {
 			a.log.Debugf("skipping sender key distribution message")
 			return
 		}
-		evt = a.translateMessage(v)
+		// MSG-03: reactions ride on *events.Message but are not "new messages" —
+		// detect first so the standard translateMessage path doesn't treat them
+		// as [Reaction] placeholders (pre-Phase-5 behaviour).
+		if rm := v.Message.GetReactionMessage(); rm != nil {
+			a.emit(whatsapp.ReactionEvent{
+				TargetID:  rm.GetKey().GetID(),
+				ChatJID:   wrapJID(v.Info.Chat),
+				SenderJID: wrapJID(v.Info.Sender),
+				Emoji:     rm.GetText(),
+				Timestamp: v.Info.Timestamp,
+			})
+			return
+		}
+		// MSG-02: revokes arrive as ProtocolMessage(type=REVOKE). whatsmeow does
+		// NOT set IsEdit for these — we must sniff the raw ProtocolMessage.
+		if pm := v.Message.GetProtocolMessage(); pm != nil && pm.GetType() == waE2E.ProtocolMessage_REVOKE {
+			a.emit(whatsapp.MessageRevoke{
+				TargetID:  pm.GetKey().GetID(),
+				ChatJID:   wrapJID(v.Info.Chat),
+				SenderJID: wrapJID(v.Info.Sender),
+				RevokedAt: v.Info.Timestamp,
+			})
+			return
+		}
+		// MSG-01: edits — whatsmeow unwraps EditedMessage into v.Message and
+		// sets v.IsEdit. The target message id lives on the RawMessage's
+		// ProtocolMessage key.
+		if v.IsEdit {
+			targetID := ""
+			if v.RawMessage != nil {
+				if raw := v.RawMessage.GetProtocolMessage(); raw != nil {
+					targetID = raw.GetKey().GetID()
+				}
+			}
+			a.emit(whatsapp.MessageEdit{
+				ID:         v.Info.ID,
+				TargetID:   targetID,
+				ChatJID:    wrapJID(v.Info.Chat),
+				SenderJID:  wrapJID(v.Info.Sender),
+				NewContent: extractText(v.Message),
+				EditedAt:   v.Info.Timestamp,
+			})
+			return
+		}
+		evt = a.enrichIncomingMessage(a.translateMessage(v), v)
 	case *events.HistorySync:
 		evt = a.translateHistorySync(v)
 	case *events.Contact:
@@ -577,6 +622,34 @@ func callEventFromBasic(m types.BasicCallMeta, typ, reason string) whatsapp.Call
 		Type:      typ,
 		Reason:    reason,
 	}
+}
+
+// enrichIncomingMessage copies the MSG-05 (quoted), MSG-06 (view-once) and
+// MSG-07 (ephemeral) fields from the whatsmeow *events.Message onto the
+// already-translated domain IncomingMessage. Kept separate from
+// translateMessage so the Phase 3 shape of translateMessage stays minimal.
+//
+// EphemeralExpiration is sourced from v.RawMessage (pre-unwrap) because
+// whatsmeow unwraps EphemeralMessage before the handler is called; the
+// Expiration lives on the wrapper, not the unwrapped content.
+func (a *Adapter) enrichIncomingMessage(msg whatsapp.IncomingMessage, v *events.Message) whatsapp.IncomingMessage {
+	if ctx := extractQuotedContext(v.Message); ctx != nil {
+		msg.QuotedMessageID = ctx.GetStanzaID()
+	}
+	msg.IsViewOnce = v.IsViewOnce || v.IsViewOnceV2 || v.IsViewOnceV2Extension
+	msg.IsEphemeral = v.IsEphemeral
+	// EphemeralExpiration: populated from ContextInfo on the unwrapped
+	// message. whatsmeow propagates the wrapper's disappearing-message timer
+	// onto the inner message's ContextInfo.Expiration (uint32 seconds).
+	if ctx := extractQuotedContext(v.Message); ctx != nil && ctx.GetExpiration() != 0 {
+		msg.EphemeralExpiration = ctx.GetExpiration()
+	}
+	if msg.IsViewOnce {
+		// MSG-06: view-once messages must not persist their payload. Replace
+		// whatever extractText produced with the neutral placeholder.
+		msg.Text = "[View Once]"
+	}
+	return msg
 }
 
 // translatePresence converts *events.ChatPresence to whatsapp.TypingUpdate.

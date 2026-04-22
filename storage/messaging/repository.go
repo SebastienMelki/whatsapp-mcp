@@ -24,14 +24,24 @@ var ErrMessageNotFound = errors.New("messaging: message not found")
 
 // Message represents a WhatsApp message.
 // Field shape mirrors the legacy storage.Message for caller compatibility.
+//
+// Phase 5 plan 09 adds the MSG-01/MSG-02/MSG-05/MSG-06/MSG-07 columns
+// (QuotedMessageID, IsViewOnce, IsEphemeral, EphemeralExpiration, DeletedAt).
+// All are zero-valued on legacy rows — callers that don't set them get the
+// same persistence behaviour as Phase 2.
 type Message struct {
-	ID          string
-	ChatJID     string // Canonical JID
-	SenderJID   string // Canonical JID
-	Text        string
-	Timestamp   time.Time
-	IsFromMe    bool
-	MessageType string
+	ID                  string
+	ChatJID             string // Canonical JID
+	SenderJID           string // Canonical JID
+	Text                string
+	Timestamp           time.Time
+	IsFromMe            bool
+	MessageType         string
+	QuotedMessageID     string
+	IsViewOnce          bool
+	IsEphemeral         bool
+	EphemeralExpiration uint32
+	DeletedAt           *time.Time
 }
 
 // MessageWithNames represents a message with sender and chat names from the database view.
@@ -104,6 +114,31 @@ type CallLogEntry struct {
 	Timestamp time.Time
 }
 
+// Reaction is one reactor's emoji on a target message (MSG-03). Rows are
+// written via SaveReaction (UPSERT on the UNIQUE(target_message_id,
+// sender_jid) index so re-reacting overwrites) and removed via
+// DeleteReaction when the reactor un-reacts (empty-emoji ReactionEvent).
+type Reaction struct {
+	ID              int64
+	TargetMessageID string
+	ChatJID         string
+	SenderJID       string
+	Emoji           string
+	Timestamp       time.Time
+}
+
+// EditHistoryEntry is one row of a message's edit timeline (MSG-01, D-05).
+// Each accepted MessageEdit event appends one row. OldContent captures the
+// pre-edit text so the timeline is self-contained; NewContent duplicates
+// messages.text after the UPDATE for a given EditedAt.
+type EditHistoryEntry struct {
+	ID         int64
+	MessageID  string
+	EditedAt   time.Time
+	OldContent string
+	NewContent string
+}
+
 // PendingMutation is a staged edit/revoke/reaction/poll-vote whose target
 // message has not yet been stored (MSG-13). The orphan-mutation drain
 // mechanism looks entries up by TargetMessageID on every SaveMessage call
@@ -163,6 +198,16 @@ type Repository interface {
 	// Call log (EVENT-05)
 	SaveCallEvent(ctx context.Context, e CallLogEntry) error
 	ListCallLog(ctx context.Context, chatJID string, limit int) ([]CallLogEntry, error)
+	// Reactions (MSG-03)
+	SaveReaction(ctx context.Context, r Reaction) error
+	DeleteReaction(ctx context.Context, targetMessageID, senderJID string) error
+	GetReactionsForMessage(ctx context.Context, targetMessageID string) ([]Reaction, error)
+	// Edit history (MSG-01)
+	SaveEditHistory(ctx context.Context, e EditHistoryEntry) error
+	GetEditHistory(ctx context.Context, messageID string) ([]EditHistoryEntry, error)
+	// Message mutations (MSG-01 / MSG-02)
+	UpdateMessageText(ctx context.Context, messageID, text string) error
+	MarkMessageDeleted(ctx context.Context, messageID string, at time.Time) error
 	// Pending mutations (MSG-13 — orphan edit/revoke/reaction/poll_vote storage)
 	SavePendingMutation(ctx context.Context, m PendingMutation) error
 	DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error)
@@ -338,14 +383,18 @@ func fromRowMediaMetadata(row sqlcgen.MediaMetadatum) MediaMetadata {
 // ============================================================================
 
 func (r *repository) SaveMessage(ctx context.Context, msg Message) error {
-	if err := r.q.SaveMessage(ctx, sqlcgen.SaveMessageParams{
-		ID:          msg.ID,
-		ChatJid:     msg.ChatJID,
-		SenderJid:   msg.SenderJID,
-		Text:        sql.NullString{String: msg.Text, Valid: msg.Text != ""},
-		Timestamp:   msg.Timestamp.Unix(),
-		IsFromMe:    msg.IsFromMe,
-		MessageType: msg.MessageType,
+	if err := r.q.SaveMessageExt(ctx, sqlcgen.SaveMessageExtParams{
+		ID:                  msg.ID,
+		ChatJid:             msg.ChatJID,
+		SenderJid:           msg.SenderJID,
+		Text:                sql.NullString{String: msg.Text, Valid: msg.Text != ""},
+		Timestamp:           msg.Timestamp.Unix(),
+		IsFromMe:            msg.IsFromMe,
+		MessageType:         msg.MessageType,
+		QuotedMessageID:     sql.NullString{String: msg.QuotedMessageID, Valid: msg.QuotedMessageID != ""},
+		IsViewOnce:          sql.NullBool{Bool: msg.IsViewOnce, Valid: true},
+		IsEphemeral:         sql.NullBool{Bool: msg.IsEphemeral, Valid: true},
+		EphemeralExpiration: sql.NullInt64{Int64: int64(msg.EphemeralExpiration), Valid: msg.EphemeralExpiration != 0},
 	}); err != nil {
 		return fmt.Errorf("messaging: save message: %w", err)
 	}
@@ -362,14 +411,18 @@ func (r *repository) SaveBulk(ctx context.Context, messages []Message) error {
 
 	qtx := r.q.WithTx(tx)
 	for _, msg := range messages {
-		if err := qtx.SaveMessage(ctx, sqlcgen.SaveMessageParams{
-			ID:          msg.ID,
-			ChatJid:     msg.ChatJID,
-			SenderJid:   msg.SenderJID,
-			Text:        sql.NullString{String: msg.Text, Valid: msg.Text != ""},
-			Timestamp:   msg.Timestamp.Unix(),
-			IsFromMe:    msg.IsFromMe,
-			MessageType: msg.MessageType,
+		if err := qtx.SaveMessageExt(ctx, sqlcgen.SaveMessageExtParams{
+			ID:                  msg.ID,
+			ChatJid:             msg.ChatJID,
+			SenderJid:           msg.SenderJID,
+			Text:                sql.NullString{String: msg.Text, Valid: msg.Text != ""},
+			Timestamp:           msg.Timestamp.Unix(),
+			IsFromMe:            msg.IsFromMe,
+			MessageType:         msg.MessageType,
+			QuotedMessageID:     sql.NullString{String: msg.QuotedMessageID, Valid: msg.QuotedMessageID != ""},
+			IsViewOnce:          sql.NullBool{Bool: msg.IsViewOnce, Valid: true},
+			IsEphemeral:         sql.NullBool{Bool: msg.IsEphemeral, Valid: true},
+			EphemeralExpiration: sql.NullInt64{Int64: int64(msg.EphemeralExpiration), Valid: msg.EphemeralExpiration != 0},
 		}); err != nil {
 			return fmt.Errorf("messaging: bulk insert message %s: %w", msg.ID, err)
 		}
@@ -959,4 +1012,108 @@ func (r *repository) ListCallLog(ctx context.Context, chatJID string, limit int)
 		out = append(out, fromRowCallLog(row))
 	}
 	return out, nil
+}
+
+// ============================================================================
+// Reactions (MSG-03)
+// ============================================================================
+
+func (r *repository) SaveReaction(ctx context.Context, rx Reaction) error {
+	if err := r.q.SaveReaction(ctx, sqlcgen.SaveReactionParams{
+		TargetMessageID: rx.TargetMessageID,
+		ChatJid:         rx.ChatJID,
+		SenderJid:       rx.SenderJID,
+		Emoji:           rx.Emoji,
+		Timestamp:       rx.Timestamp.Unix(),
+	}); err != nil {
+		return fmt.Errorf("messaging: save reaction: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) DeleteReaction(ctx context.Context, targetMessageID, senderJID string) error {
+	if err := r.q.DeleteReaction(ctx, sqlcgen.DeleteReactionParams{
+		TargetMessageID: targetMessageID,
+		SenderJid:       senderJID,
+	}); err != nil {
+		return fmt.Errorf("messaging: delete reaction: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetReactionsForMessage(ctx context.Context, targetMessageID string) ([]Reaction, error) {
+	rows, err := r.q.GetReactionsForMessage(ctx, targetMessageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get reactions for message: %w", err)
+	}
+	out := make([]Reaction, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, Reaction{
+			ID:              row.ID,
+			TargetMessageID: row.TargetMessageID,
+			ChatJID:         row.ChatJid,
+			SenderJID:       row.SenderJid,
+			Emoji:           row.Emoji,
+			Timestamp:       time.Unix(row.Timestamp, 0),
+		})
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Edit history (MSG-01)
+// ============================================================================
+
+func (r *repository) SaveEditHistory(ctx context.Context, e EditHistoryEntry) error {
+	if err := r.q.SaveEditHistory(ctx, sqlcgen.SaveEditHistoryParams{
+		MessageID:  e.MessageID,
+		EditedAt:   e.EditedAt.Unix(),
+		OldContent: sql.NullString{String: e.OldContent, Valid: e.OldContent != ""},
+		NewContent: sql.NullString{String: e.NewContent, Valid: e.NewContent != ""},
+	}); err != nil {
+		return fmt.Errorf("messaging: save edit history: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetEditHistory(ctx context.Context, messageID string) ([]EditHistoryEntry, error) {
+	rows, err := r.q.GetEditHistory(ctx, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get edit history: %w", err)
+	}
+	out := make([]EditHistoryEntry, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, EditHistoryEntry{
+			ID:         row.ID,
+			MessageID:  row.MessageID,
+			EditedAt:   time.Unix(row.EditedAt, 0),
+			OldContent: row.OldContent.String,
+			NewContent: row.NewContent.String,
+		})
+	}
+	return out, nil
+}
+
+// ============================================================================
+// Message mutations (MSG-01 edit text, MSG-02 revoke)
+// ============================================================================
+
+func (r *repository) UpdateMessageText(ctx context.Context, messageID, text string) error {
+	if err := r.q.UpdateMessageText(ctx, sqlcgen.UpdateMessageTextParams{
+		Text: sql.NullString{String: text, Valid: text != ""},
+		ID:   messageID,
+	}); err != nil {
+		return fmt.Errorf("messaging: update message text: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) MarkMessageDeleted(ctx context.Context, messageID string, at time.Time) error {
+	if err := r.q.MarkMessageDeleted(ctx, sqlcgen.MarkMessageDeletedParams{
+		DeletedAt: sql.NullInt64{Int64: at.Unix(), Valid: true},
+		ID:        messageID,
+	}); err != nil {
+		return fmt.Errorf("messaging: mark message deleted: %w", err)
+	}
+	return nil
 }

@@ -11,12 +11,10 @@ import (
 )
 
 const getEditHistory = `-- name: GetEditHistory :many
-);
-
 SELECT id, message_id, edited_at, old_content, new_content
 FROM edit_history
 WHERE message_id = ?
-ORDER BY edited_at DE
+ORDER BY edited_at DESC
 `
 
 type GetEditHistoryRow struct {
@@ -58,9 +56,8 @@ func (q *Queries) GetEditHistory(ctx context.Context, messageID string) ([]GetEd
 
 const saveEditHistory = `-- name: SaveEditHistory :exec
 
-INSERT INTO edit_history
-  (message_id, edited_at, old_content, new_content)
-VALUES (?, ?, ?,
+INSERT INTO edit_history (message_id, edited_at, old_content, new_content)
+VALUES (?, ?, ?, ?)
 `
 
 type SaveEditHistoryParams struct {
@@ -70,8 +67,9 @@ type SaveEditHistoryParams struct {
 	NewContent sql.NullString
 }
 
-// Queries for the edit_history table (MSG-01). Skeleton bodies only — wired
-// into repository methods in subsequent Phase 5 plans.
+// Queries for the edit_history table (MSG-01). Wired into repository methods
+// in plan 05-09. Append-only: one row per edit event. GetEditHistory returns
+// newest-first so callers can pick off the latest revision cheaply.
 func (q *Queries) SaveEditHistory(ctx context.Context, arg SaveEditHistoryParams) error {
 	_, err := q.db.ExecContext(ctx, saveEditHistory,
 		arg.MessageID,

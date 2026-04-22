@@ -16,6 +16,47 @@ import (
 // then deletes the whatsapp/ copies. Keeping duplicates here is deliberate — it lets
 // Plan 03 land without breaking existing call sites.
 
+// extractQuotedContext returns the *waE2E.ContextInfo for a message that
+// carries one (MSG-05). Quoted/reply metadata can hang off any of several
+// message subtypes; return the first non-nil one. Nil when the message has
+// no reply context.
+func extractQuotedContext(msg *waE2E.Message) *waE2E.ContextInfo {
+	if msg == nil {
+		return nil
+	}
+	if et := msg.GetExtendedTextMessage(); et != nil {
+		if ctx := et.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	if im := msg.GetImageMessage(); im != nil {
+		if ctx := im.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	if vm := msg.GetVideoMessage(); vm != nil {
+		if ctx := vm.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	if am := msg.GetAudioMessage(); am != nil {
+		if ctx := am.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	if dm := msg.GetDocumentMessage(); dm != nil {
+		if ctx := dm.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	if sm := msg.GetStickerMessage(); sm != nil {
+		if ctx := sm.GetContextInfo(); ctx != nil {
+			return ctx
+		}
+	}
+	return nil
+}
+
 // extractText extracts text content from a WhatsApp message.
 // It checks extended text first, then plain text, then media captions.
 func extractText(msg *waE2E.Message) string {
