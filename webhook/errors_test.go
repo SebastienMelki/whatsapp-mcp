@@ -67,7 +67,7 @@ func TestHandler_GetWebhook_ReturnsNotFound(t *testing.T) {
 	repo := newInMemoryWebhookStore(t)
 	h := NewHandler(nil, repo, "test-key")
 
-	req := httptest.NewRequest(http.MethodGet, "/api/webhooks/does-not-exist", nil)
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/webhooks/does-not-exist", nil)
 	rr := httptest.NewRecorder()
 	h.GetWebhook(rr, req, "does-not-exist")
 

@@ -19,7 +19,7 @@ var sigTestNow = time.Unix(1714000000, 0)
 func expectedV1(t *testing.T, secret string, ts int64, body []byte) string {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte(fmt.Sprintf("%d.", ts)))
+	_, _ = fmt.Fprintf(mac, "%d.", ts)
 	_, _ = mac.Write(body)
 	return hex.EncodeToString(mac.Sum(nil))
 }

@@ -455,7 +455,9 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 		}
 		wh.Secret = newSecret
 		rotated = true
-		log.Printf("rotated secret for webhook id=%s", wh.ID)
+		// wh.ID is a server-generated UUID, not user-controlled input;
+		// the G706 log-injection path does not apply.
+		log.Printf("rotated secret for webhook id=%s", wh.ID) //nolint:gosec // G706: wh.ID is server-generated
 	case req.Secret != nil && *req.Secret == "":
 		errorResponse(w, "to clear or rotate secret, set rotate_secret: true", http.StatusBadRequest)
 		return
@@ -486,7 +488,9 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 	w.Header().Set("Content-Type", "application/json")
 	if rotated {
-		// Rotation is the only path that exposes Secret in the response.
+		// Rotation is the only path that exposes Secret in the response
+		// (plan 04-04 secret-once contract). The G117 alert fires on the
+		// "secret" JSON tag; this is the intended single-exposure path.
 		resp := CreateWebhookResponse{
 			ID:         updatedWebhook.ID,
 			URL:        updatedWebhook.URL,
@@ -496,7 +500,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 			CreatedAt:  updatedWebhook.CreatedAt,
 			UpdatedAt:  updatedWebhook.UpdatedAt,
 		}
-		_ = json.NewEncoder(w).Encode(resp)
+		_ = json.NewEncoder(w).Encode(resp) //nolint:gosec // G117: rotation is the one path that returns Secret (plan 04-04)
 		return
 	}
 

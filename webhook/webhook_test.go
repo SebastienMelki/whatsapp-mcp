@@ -381,13 +381,15 @@ func TestCreateWebhook_ReturnsSecretOnce(t *testing.T) {
 	h := NewHandler(nil, repo, "test-api-key")
 
 	// Create with no client-supplied secret.
+	//nolint:gosec // G117: CreateWebhookRequest.Secret is intentionally omitted here;
+	// this test asserts the auto-generated secret is returned in the response.
 	body, err := json.Marshal(CreateWebhookRequest{
 		URL:        "https://example.com/hook",
 		EventTypes: []string{"message"},
 	})
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/webhooks", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/webhooks", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 	h.CreateWebhook(rr, req)
@@ -403,7 +405,7 @@ func TestCreateWebhook_ReturnsSecretOnce(t *testing.T) {
 		"create response must include 64-char hex secret, got %q", created.Secret)
 
 	// GET must NOT expose secret.
-	getReq := httptest.NewRequest(http.MethodGet, "/api/webhooks/"+created.ID, nil)
+	getReq := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/webhooks/"+created.ID, nil)
 	getRR := httptest.NewRecorder()
 	h.GetWebhook(getRR, getReq, created.ID)
 	require.Equal(t, http.StatusOK, getRR.Code, "body=%s", getRR.Body.String())
@@ -432,7 +434,7 @@ func TestUpdateWebhook_RejectsSilentClear(t *testing.T) {
 		UpdatedAt:  time.Now(),
 	}))
 
-	putReq := httptest.NewRequest(http.MethodPut, "/api/webhooks/wh-silent-clear",
+	putReq := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/api/webhooks/wh-silent-clear",
 		bytes.NewReader([]byte(`{"secret":""}`)))
 	putReq.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -460,7 +462,7 @@ func TestUpdateWebhook_RotateSecret(t *testing.T) {
 		UpdatedAt:  time.Now(),
 	}))
 
-	putReq := httptest.NewRequest(http.MethodPut, "/api/webhooks/wh-rotate",
+	putReq := httptest.NewRequestWithContext(context.Background(), http.MethodPut, "/api/webhooks/wh-rotate",
 		bytes.NewReader([]byte(`{"rotate_secret":true}`)))
 	putReq.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()

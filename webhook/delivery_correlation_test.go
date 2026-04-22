@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -45,7 +46,11 @@ type lockedWriter struct {
 func (lw lockedWriter) Write(p []byte) (int, error) {
 	lw.mu.Lock()
 	defer lw.mu.Unlock()
-	return lw.buf.Write(p)
+	n, err := lw.buf.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("lockedWriter buf write: %w", err)
+	}
+	return n, nil
 }
 
 // TestDelivery_LogsCorrelationID end-to-end verifies that a correlation id set

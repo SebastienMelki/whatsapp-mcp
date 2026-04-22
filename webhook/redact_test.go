@@ -23,6 +23,7 @@ func TestRedactURL(t *testing.T) {
 			input:     "https://example.com/hook",
 			wantExact: "https://example.com/hook",
 		},
+		//nolint:gosec // G101: synthetic test fixture exercising the redaction path; not a real secret.
 		{
 			name:        "userinfo masked",
 			input:       "https://alice:supersecret@example.com/hook",

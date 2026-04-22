@@ -89,7 +89,9 @@ func resolveAllowPrivateTargets(cfg *Config, logger Logger) bool {
 // to inject a stub resolver without mutating package state. Production code
 // reaches this through NewWebhookManager with resolver=nil.
 func newWebhookManagerWithResolver(repo webhooks.Repository, cfg *Config, logger Logger, allowPrivate bool, resolver ipResolver) *WebhookManager {
-	ctx, cancel := context.WithCancel(context.Background())
+	// cancel is retained on WebhookManager.cancel and invoked by Stop();
+	// G118 cannot see the cross-method lifecycle wiring.
+	ctx, cancel := context.WithCancel(context.Background()) //nolint:gosec // G118: cancel stored on manager.cancel, invoked in Stop()
 
 	httpClient := newSafeHTTPClient(cfg.DeliveryTimeout, allowPrivate, resolver)
 

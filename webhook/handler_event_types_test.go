@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,7 @@ func TestHandler_Create_EventTypes(t *testing.T) {
 				URL:        "https://example.com/hook",
 				EventTypes: tc.eventTypes,
 			})
-			req := httptest.NewRequest(http.MethodPost, "/api/webhooks", bytes.NewReader(body))
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/webhooks", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			rr := httptest.NewRecorder()
 
@@ -101,7 +102,7 @@ func TestHandler_Create_EventTypes_EmptySliceUsesDefault(t *testing.T) {
 		URL:        "https://example.com/hook",
 		EventTypes: []string{},
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/webhooks", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/webhooks", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
 

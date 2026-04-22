@@ -71,10 +71,13 @@ func TestNewSafeHTTPClient_BlocksRebinding(t *testing.T) {
 	}
 	client := newSafeHTTPClient(2*time.Second, false, resolver)
 
-	req, err := http.NewRequest(http.MethodGet, "http://evil.example.com/", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://evil.example.com/", nil)
 	require.NoError(t, err)
 
-	_, err = client.Do(req)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to dial",
 		"expected refusing-to-dial error, got: %v", err)
@@ -89,10 +92,13 @@ func TestNewSafeHTTPClient_BlocksRebinding_MixedIPs(t *testing.T) {
 	}
 	client := newSafeHTTPClient(2*time.Second, false, resolver)
 
-	req, err := http.NewRequest(http.MethodGet, "http://evil.example.com/", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://evil.example.com/", nil)
 	require.NoError(t, err)
 
-	_, err = client.Do(req)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to dial")
 }
@@ -107,10 +113,13 @@ func TestNewSafeHTTPClient_AllowPrivate(t *testing.T) {
 	client := newSafeHTTPClient(500*time.Millisecond, true, resolver)
 
 	// Use a closed port on loopback so dial fails quickly.
-	req, err := http.NewRequest(http.MethodGet, "http://private.example.com:1/", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://private.example.com:1/", nil)
 	require.NoError(t, err)
 
-	_, err = client.Do(req)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "refusing to dial",
 		"allowPrivate=true must bypass the blocklist; got: %v", err)
@@ -123,10 +132,13 @@ func TestNewSafeHTTPClient_MetadataIP(t *testing.T) {
 	}
 	client := newSafeHTTPClient(2*time.Second, false, resolver)
 
-	req, err := http.NewRequest(http.MethodGet, "http://metadata.example.com/", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://metadata.example.com/", nil)
 	require.NoError(t, err)
 
-	_, err = client.Do(req)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "refusing to dial")
 	assert.Contains(t, err.Error(), "169.254.169.254")
@@ -142,10 +154,13 @@ func TestNewSafeHTTPClient_NilResolver_UsesDefault(t *testing.T) {
 	require.NotNil(t, client)
 	require.NotNil(t, client.Transport)
 
-	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:1/", nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://127.0.0.1:1/", nil)
 	require.NoError(t, err)
 
-	_, err = client.Do(req)
+	resp, err := client.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	require.Error(t, err)
 	// Default resolver will resolve 127.0.0.1 → [127.0.0.1] which is loopback
 	// and thus blocked. This is exactly the behavior we want to prove.
