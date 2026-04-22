@@ -108,3 +108,19 @@ type QRItem struct {
 	Code  string
 	Event string
 }
+
+// PollVoteResult is the plaintext decrypted payload of a poll-vote message,
+// returned from WhatsAppClient.DecryptPollVote. PollMessageID identifies the
+// original poll-creation message; SelectedIndices are 0-based indices into
+// that poll's Options slice.
+type PollVoteResult struct {
+	PollMessageID   string
+	SelectedIndices []int
+}
+
+// BlocklistChange is one per-JID change carried in a BlocklistUpdate event.
+// Action is "block" or "unblock".
+type BlocklistChange struct {
+	JID    JID
+	Action string
+}

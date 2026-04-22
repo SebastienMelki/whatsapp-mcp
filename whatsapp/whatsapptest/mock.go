@@ -29,7 +29,8 @@ type MockWhatsAppClient struct {
 	GetQRChannelFn func(ctx context.Context) (<-chan whatsapp.QRItem, error)
 
 	// Messaging
-	SendTextFn func(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error)
+	SendTextFn         func(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error)
+	DecryptPollVoteFn  func(ctx context.Context, msg whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error)
 
 	// History
 	RequestHistorySyncFn func(ctx context.Context, last whatsapp.LastKnownMessage, count int) error
@@ -97,6 +98,15 @@ func (m *MockWhatsAppClient) SendText(ctx context.Context, chat whatsapp.JID, te
 		return m.SendTextFn(ctx, chat, text)
 	}
 	return whatsapp.SendResult{}, nil
+}
+
+// DecryptPollVote delegates to DecryptPollVoteFn if set; otherwise returns
+// zero PollVoteResult and nil error.
+func (m *MockWhatsAppClient) DecryptPollVote(ctx context.Context, msg whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error) {
+	if m.DecryptPollVoteFn != nil {
+		return m.DecryptPollVoteFn(ctx, msg)
+	}
+	return whatsapp.PollVoteResult{}, nil
 }
 
 // --- History ---

@@ -76,6 +76,26 @@ type MediaMetadata struct {
 	CreatedAt         time.Time
 }
 
+// PendingMutation is a staged edit/revoke/reaction/poll-vote whose target
+// message has not yet been stored (MSG-13). The orphan-mutation drain
+// mechanism looks entries up by TargetMessageID on every SaveMessage call
+// and on history-sync-complete; the TTL sweep
+// (PurgeStalePendingMutations) removes truly orphaned rows.
+//
+// MutationType is one of: "edit" | "revoke" | "reaction" | "poll_vote".
+// Payload is a JSON blob whose shape depends on MutationType — decoding is
+// the drain handler's responsibility (plan 05-09).
+type PendingMutation struct {
+	ID              int64
+	MutationType    string
+	TargetMessageID string
+	ChatJID         string
+	SenderJID       string
+	Payload         string
+	ReceivedAt      time.Time
+	ExpiresAt       time.Time
+}
+
 // Repository is the messaging domain's storage boundary.
 // Upper layers (mcp/, whatsapp/, webhook/) depend on this interface — never on *sql.DB or sqlcgen types.
 type Repository interface {
@@ -109,6 +129,12 @@ type Repository interface {
 	GetChatMessagesWithNamesFiltered(ctx context.Context, chatJID string, limit int, before, after *time.Time, senderJID string) ([]MessageWithNames, error)
 	SearchMessagesWithNamesFiltered(ctx context.Context, query string, useGlob bool, senderJID string, limit int) ([]MessageWithNames, error)
 	SearchChatsFiltered(ctx context.Context, search string, useGlob bool, limit int) ([]Chat, error)
+	// Pending mutations (MSG-13 — orphan edit/revoke/reaction/poll_vote storage)
+	SavePendingMutation(ctx context.Context, m PendingMutation) error
+	DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error)
+	ListAllPendingMutations(ctx context.Context) ([]PendingMutation, error)
+	DeletePendingMutation(ctx context.Context, id int64) error
+	PurgeStalePendingMutations(ctx context.Context, before time.Time) (int64, error)
 }
 
 type repository struct {
@@ -728,4 +754,86 @@ func nullInt64PtrInt(p *int) sql.NullInt64 {
 		return sql.NullInt64{}
 	}
 	return sql.NullInt64{Int64: int64(*p), Valid: true}
+}
+
+// ============================================================================
+// Pending mutations (MSG-13)
+// ============================================================================
+
+// fromRowPendingMutation converts sqlc-generated row types to the domain
+// PendingMutation. The Drain and ListAll rows have identical shape so we
+// accept them via a small shared interface-free struct mirror.
+func fromRowPendingMutation(id int64, mutationType, targetMessageID, chatJID, senderJID, payload string, receivedAt, expiresAt int64) PendingMutation {
+	return PendingMutation{
+		ID:              id,
+		MutationType:    mutationType,
+		TargetMessageID: targetMessageID,
+		ChatJID:         chatJID,
+		SenderJID:       senderJID,
+		Payload:         payload,
+		ReceivedAt:      time.Unix(receivedAt, 0),
+		ExpiresAt:       time.Unix(expiresAt, 0),
+	}
+}
+
+func (r *repository) SavePendingMutation(ctx context.Context, m PendingMutation) error {
+	if err := r.q.SavePendingMutation(ctx, sqlcgen.SavePendingMutationParams{
+		MutationType:    m.MutationType,
+		TargetMessageID: m.TargetMessageID,
+		ChatJid:         m.ChatJID,
+		SenderJid:       m.SenderJID,
+		Payload:         m.Payload,
+		ReceivedAt:      m.ReceivedAt.Unix(),
+		ExpiresAt:       m.ExpiresAt.Unix(),
+	}); err != nil {
+		return fmt.Errorf("messaging: save pending mutation: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error) {
+	rows, err := r.q.DrainPendingMutationsForTarget(ctx, targetMessageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: drain pending mutations for target: %w", err)
+	}
+	out := make([]PendingMutation, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, fromRowPendingMutation(
+			row.ID, row.MutationType, row.TargetMessageID,
+			row.ChatJid, row.SenderJid, row.Payload,
+			row.ReceivedAt, row.ExpiresAt,
+		))
+	}
+	return out, nil
+}
+
+func (r *repository) ListAllPendingMutations(ctx context.Context) ([]PendingMutation, error) {
+	rows, err := r.q.ListAllPendingMutations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: list pending mutations: %w", err)
+	}
+	out := make([]PendingMutation, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, fromRowPendingMutation(
+			row.ID, row.MutationType, row.TargetMessageID,
+			row.ChatJid, row.SenderJid, row.Payload,
+			row.ReceivedAt, row.ExpiresAt,
+		))
+	}
+	return out, nil
+}
+
+func (r *repository) DeletePendingMutation(ctx context.Context, id int64) error {
+	if err := r.q.DeletePendingMutationByID(ctx, id); err != nil {
+		return fmt.Errorf("messaging: delete pending mutation: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) PurgeStalePendingMutations(ctx context.Context, before time.Time) (int64, error) {
+	n, err := r.q.PurgeStalePendingMutations(ctx, before.Unix())
+	if err != nil {
+		return 0, fmt.Errorf("messaging: purge stale pending mutations: %w", err)
+	}
+	return n, nil
 }

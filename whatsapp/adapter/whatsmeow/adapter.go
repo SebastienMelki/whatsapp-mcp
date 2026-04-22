@@ -323,6 +323,16 @@ func (a *Adapter) SetEventHandler(fn func(whatsapp.Event)) {
 // Download is implemented in download.go.
 // rawEventHandler is implemented in translate.go.
 
+// DecryptPollVote is the adapter entry point for poll-vote decryption
+// (MSG-04, D-11). The real decryption (via whatsmeow.Client.DecryptPollVote)
+// lands in plan 05-10 together with the poll handler wave; this stub keeps
+// the compile-time interface contract intact so foundation plans compile.
+// Returning a zero PollVoteResult + nil error matches the mock's
+// not-implemented semantics so downstream handlers can degrade gracefully.
+func (a *Adapter) DecryptPollVote(_ context.Context, _ whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error) {
+	return whatsapp.PollVoteResult{}, nil
+}
+
 // wrapJID converts a whatsmeow types.JID to a domain whatsapp.JID.
 // Returns the zero JID on parse error (impossible for valid types.JID, but defensive).
 func wrapJID(j types.JID) whatsapp.JID {

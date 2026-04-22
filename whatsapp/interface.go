@@ -20,6 +20,14 @@ type WhatsAppClient interface {
 	// --- Messaging ---
 	SendText(ctx context.Context, chat JID, text string) (SendResult, error)
 
+	// DecryptPollVote decrypts a poll-vote carried on an IncomingMessage
+	// using the adapter's session keys (MSG-04, D-11). Returns the plaintext
+	// option indices keyed by the poll-creation message ID. Implementation
+	// lives in the whatsmeow adapter; other implementations (mock, future
+	// adapters) should return (PollVoteResult{}, nil) when they do not
+	// support poll decryption so callers can degrade gracefully.
+	DecryptPollVote(ctx context.Context, msg IncomingMessage) (PollVoteResult, error)
+
 	// --- History ---
 	RequestHistorySync(ctx context.Context, last LastKnownMessage, count int) error
 
