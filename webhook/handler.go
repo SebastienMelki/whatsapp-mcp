@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/webhooks"
 
 	"github.com/google/uuid"
 )
@@ -17,7 +17,7 @@ import (
 // Handler handles HTTP API requests for webhook management.
 type Handler struct {
 	manager *WebhookManager
-	store   *storage.WebhookStore
+	repo    webhooks.Repository
 	apiKey  string
 }
 
@@ -33,10 +33,10 @@ func errorResponse(w http.ResponseWriter, message string, statusCode int) {
 }
 
 // NewHandler creates a new webhook HTTP handler.
-func NewHandler(manager *WebhookManager, store *storage.WebhookStore, apiKey string) *Handler {
+func NewHandler(manager *WebhookManager, repo webhooks.Repository, apiKey string) *Handler {
 	return &Handler{
 		manager: manager,
-		store:   store,
+		repo:    repo,
 		apiKey:  apiKey,
 	}
 }
@@ -112,6 +112,8 @@ type WebhookResponse struct {
 
 // CreateWebhook handles POST /api/webhooks
 func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
 	var req CreateWebhookRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":"Invalid request body"}`, http.StatusBadRequest)
@@ -141,7 +143,7 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Create webhook registration
-	webhook := storage.WebhookRegistration{
+	reg := webhooks.Registration{
 		ID:         uuid.New().String(),
 		URL:        req.URL,
 		Secret:     req.Secret,
@@ -151,19 +153,19 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:  time.Now(),
 	}
 
-	if err := h.store.CreateWebhook(webhook); err != nil {
+	if err := h.repo.CreateWebhook(ctx, reg); err != nil {
 		http.Error(w, `{"error":"Failed to create webhook"}`, http.StatusInternalServerError)
 		return
 	}
 
 	// Return response
 	resp := WebhookResponse{
-		ID:         webhook.ID,
-		URL:        webhook.URL,
-		EventTypes: webhook.EventTypes,
-		Active:     webhook.Active,
-		CreatedAt:  webhook.CreatedAt,
-		UpdatedAt:  webhook.UpdatedAt,
+		ID:         reg.ID,
+		URL:        reg.URL,
+		EventTypes: reg.EventTypes,
+		Active:     reg.Active,
+		CreatedAt:  reg.CreatedAt,
+		UpdatedAt:  reg.UpdatedAt,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -173,14 +175,16 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 // ListWebhooks handles GET /api/webhooks
 func (h *Handler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
-	webhooks, err := h.store.ListWebhooks(false) // include inactive
+	ctx := r.Context()
+
+	regs, err := h.repo.ListWebhooks(ctx, false) // include inactive
 	if err != nil {
 		http.Error(w, `{"error":"Failed to list webhooks"}`, http.StatusInternalServerError)
 		return
 	}
 
 	var resp []WebhookResponse
-	for _, wh := range webhooks {
+	for _, wh := range regs {
 		resp = append(resp, WebhookResponse{
 			ID:         wh.ID,
 			URL:        wh.URL,
@@ -233,19 +237,21 @@ func (h *Handler) HandleWebhookByID(w http.ResponseWriter, r *http.Request) {
 
 // GetWebhook handles GET /api/webhooks/{id}
 func (h *Handler) GetWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	webhook, err := h.store.GetWebhook(webhookID)
+	ctx := r.Context()
+
+	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
 		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		return
 	}
 
 	resp := WebhookResponse{
-		ID:         webhook.ID,
-		URL:        webhook.URL,
-		EventTypes: webhook.EventTypes,
-		Active:     webhook.Active,
-		CreatedAt:  webhook.CreatedAt,
-		UpdatedAt:  webhook.UpdatedAt,
+		ID:         wh.ID,
+		URL:        wh.URL,
+		EventTypes: wh.EventTypes,
+		Active:     wh.Active,
+		CreatedAt:  wh.CreatedAt,
+		UpdatedAt:  wh.UpdatedAt,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -262,7 +268,9 @@ type UpdateWebhookRequest struct {
 
 // UpdateWebhook handles PUT /api/webhooks/{id}
 func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	webhook, err := h.store.GetWebhook(webhookID)
+	ctx := r.Context()
+
+	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
 		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		return
@@ -292,27 +300,29 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 	// Apply updates
 	if req.URL != nil {
-		webhook.URL = *req.URL
+		wh.URL = *req.URL
 	}
 	// Note: Setting secret to empty string intentionally disables HMAC signature verification.
 	// This is allowed for development/testing scenarios where signature validation isn't needed.
 	if req.Secret != nil {
-		webhook.Secret = *req.Secret
+		wh.Secret = *req.Secret
 	}
 	if req.EventTypes != nil {
-		webhook.EventTypes = *req.EventTypes
+		wh.EventTypes = *req.EventTypes
 	}
 	if req.Active != nil {
-		webhook.Active = *req.Active
+		wh.Active = *req.Active
 	}
 
-	if err := h.store.UpdateWebhook(*webhook); err != nil {
+	wh.UpdatedAt = time.Now()
+
+	if err := h.repo.UpdateWebhook(ctx, *wh); err != nil {
 		http.Error(w, `{"error":"Failed to update webhook"}`, http.StatusInternalServerError)
 		return
 	}
 
 	// Get updated webhook to ensure UpdatedAt field is current
-	updatedWebhook, err := h.store.GetWebhook(webhookID)
+	updatedWebhook, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
 		http.Error(w, `{"error":"Failed to retrieve updated webhook"}`, http.StatusInternalServerError)
 		return
@@ -333,7 +343,9 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 // DeleteWebhook handles DELETE /api/webhooks/{id}
 func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	if err := h.store.DeleteWebhook(webhookID); err != nil {
+	ctx := r.Context()
+
+	if err := h.repo.DeleteWebhook(ctx, webhookID); err != nil {
 		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		return
 	}
@@ -343,7 +355,9 @@ func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 // TestWebhook handles POST /api/webhooks/{id}/test
 func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	webhook, err := h.store.GetWebhook(webhookID)
+	ctx := r.Context()
+
+	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
 		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		return
@@ -368,7 +382,7 @@ func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID 
 	}
 
 	// Attempt delivery
-	err = h.manager.TestDelivery(*webhook, testPayload)
+	err = h.manager.TestDelivery(*wh, testPayload)
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadGateway)
@@ -388,15 +402,17 @@ func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID 
 
 // GetWebhookStats handles GET /api/webhooks/{id}/stats
 func (h *Handler) GetWebhookStats(w http.ResponseWriter, r *http.Request, webhookID string) {
+	ctx := r.Context()
+
 	// Check webhook exists
-	if _, err := h.store.GetWebhook(webhookID); err != nil {
+	if _, err := h.repo.GetWebhook(ctx, webhookID); err != nil {
 		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		return
 	}
 
 	// Get stats for last 24 hours
 	since := time.Now().Add(-24 * time.Hour)
-	stats, err := h.store.GetDeliveryStats(webhookID, since)
+	stats, err := h.repo.GetDeliveryStats(ctx, webhookID, since)
 	if err != nil {
 		http.Error(w, `{"error":"Failed to get stats"}`, http.StatusInternalServerError)
 		return

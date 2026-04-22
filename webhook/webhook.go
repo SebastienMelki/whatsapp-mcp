@@ -7,7 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
+	"whatsapp-mcp/storage/webhooks"
 
 	"github.com/google/uuid"
 )
@@ -47,7 +48,7 @@ type MediaReference struct {
 
 // deliveryTask represents a webhook delivery job.
 type deliveryTask struct {
-	webhook storage.WebhookRegistration
+	webhook webhooks.Registration
 	payload WebhookPayload
 	attempt int
 }
@@ -60,7 +61,7 @@ type Logger interface {
 
 // WebhookManager manages webhook deliveries with retry logic.
 type WebhookManager struct {
-	store        *storage.WebhookStore
+	repo         webhooks.Repository
 	config       *Config
 	deliveryChan chan *deliveryTask
 	httpClient   *http.Client
@@ -71,7 +72,7 @@ type WebhookManager struct {
 }
 
 // NewWebhookManager creates a new webhook manager.
-func NewWebhookManager(store *storage.WebhookStore, config *Config, logger Logger) *WebhookManager {
+func NewWebhookManager(repo webhooks.Repository, config *Config, logger Logger) *WebhookManager {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	httpClient := &http.Client{
@@ -84,7 +85,7 @@ func NewWebhookManager(store *storage.WebhookStore, config *Config, logger Logge
 	}
 
 	return &WebhookManager{
-		store:        store,
+		repo:         repo,
 		config:       config,
 		deliveryChan: make(chan *deliveryTask, config.ChannelBufferSize),
 		httpClient:   httpClient,
@@ -133,23 +134,23 @@ func (m *WebhookManager) Stop() {
 }
 
 // EmitMessageEvent emits a message event to all registered webhooks.
-func (m *WebhookManager) EmitMessageEvent(msg storage.MessageWithNames) error {
-	webhooks, err := m.store.ListWebhooks(true) // active only
+func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error {
+	regs, err := m.repo.ListWebhooks(m.ctx, true) // active only
 	if err != nil {
 		return err
 	}
 
 	payload := m.buildMessagePayload(msg)
 
-	for _, webhook := range webhooks {
+	for _, wh := range regs {
 		// Filter by event types
-		if !contains(webhook.EventTypes, "message") {
+		if !contains(wh.EventTypes, "message") {
 			continue
 		}
 
 		// Enqueue delivery task (non-blocking)
 		task := &deliveryTask{
-			webhook: webhook,
+			webhook: wh,
 			payload: payload,
 			attempt: 1,
 		}
@@ -159,15 +160,15 @@ func (m *WebhookManager) EmitMessageEvent(msg storage.MessageWithNames) error {
 			// Enqueued successfully
 		default:
 			// Channel full - log warning but don't block message processing
-			m.log.Printf("Warning: Webhook delivery queue full, dropping event for webhook %s", webhook.ID)
+			m.log.Printf("Warning: Webhook delivery queue full, dropping event for webhook %s", wh.ID)
 		}
 	}
 
 	return nil
 }
 
-// buildMessagePayload converts a storage message to a webhook payload.
-func (m *WebhookManager) buildMessagePayload(msg storage.MessageWithNames) WebhookPayload {
+// buildMessagePayload converts a messaging message to a webhook payload.
+func (m *WebhookManager) buildMessagePayload(msg messaging.MessageWithNames) WebhookPayload {
 	eventType := "message.received"
 	if msg.IsFromMe {
 		eventType = "message.sent"
@@ -260,6 +261,6 @@ func contains(slice []string, item string) bool {
 
 // TestDelivery sends a test webhook payload for manual testing purposes.
 // This is a synchronous operation that bypasses the worker queue.
-func (m *WebhookManager) TestDelivery(webhook storage.WebhookRegistration, payload WebhookPayload) error {
+func (m *WebhookManager) TestDelivery(webhook webhooks.Registration, payload WebhookPayload) error {
 	return m.deliverWebhook(webhook, payload, 1)
 }
