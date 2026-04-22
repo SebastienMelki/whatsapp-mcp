@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
+	"whatsapp-mcp/storage/webhooks"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -108,21 +111,24 @@ func TestWebhookManager_Stop_DoesNotPanicOnInFlightRetry(t *testing.T) {
 		DeliveryTimeout: 1 * time.Second,
 	}
 
-	store := newInMemoryWebhookStore(t)
-	err := store.CreateWebhook(storage.WebhookRegistration{
+	ctx := context.Background()
+	repo := newInMemoryWebhookStore(t)
+	err := repo.CreateWebhook(ctx, webhooks.Registration{
 		ID:         "test-webhook-1",
 		URL:        srv.URL,
 		EventTypes: []string{"message"},
 		Active:     true,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
 	})
 	require.NoError(t, err)
 
-	mgr := NewWebhookManager(store, cfg, &stubLogger{})
+	mgr := NewWebhookManager(repo, cfg, &stubLogger{})
 	mgr.Start()
 
 	// Trigger a failing delivery.
-	err = mgr.EmitMessageEvent(storage.MessageWithNames{
-		Message: storage.Message{
+	err = mgr.EmitMessageEvent(messaging.MessageWithNames{
+		Message: messaging.Message{
 			ID:        "msg-1",
 			ChatJID:   "1234@s.whatsapp.net",
 			SenderJID: "1234@s.whatsapp.net",
@@ -157,21 +163,24 @@ func TestWebhookManager_Stop_DrainsInflightRetries(t *testing.T) {
 		DeliveryTimeout:   1 * time.Second,
 	}
 
-	store := newInMemoryWebhookStore(t)
-	err := store.CreateWebhook(storage.WebhookRegistration{
+	ctx := context.Background()
+	repo := newInMemoryWebhookStore(t)
+	err := repo.CreateWebhook(ctx, webhooks.Registration{
 		ID:         "test-webhook-2",
 		URL:        srv.URL,
 		EventTypes: []string{"message"},
 		Active:     true,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
 	})
 	require.NoError(t, err)
 
 	log := &stubLogger{}
-	mgr := NewWebhookManager(store, cfg, log)
+	mgr := NewWebhookManager(repo, cfg, log)
 	mgr.Start()
 
-	err = mgr.EmitMessageEvent(storage.MessageWithNames{
-		Message: storage.Message{
+	err = mgr.EmitMessageEvent(messaging.MessageWithNames{
+		Message: messaging.Message{
 			ID:        "msg-2",
 			ChatJID:   "1234@s.whatsapp.net",
 			SenderJID: "1234@s.whatsapp.net",
@@ -207,12 +216,12 @@ func TestWebhookManager_Stop_DrainsInflightRetries(t *testing.T) {
 	require.False(t, timeoutSeen, "Stop() must not hit the 30s timeout")
 }
 
-// newInMemoryWebhookStore returns a storage.WebhookStore backed by an
+// newInMemoryWebhookStore returns a webhooks.Repository backed by an
 // in-memory SQLite instance with migrations applied. Kept private to the
 // test file because Phase 1 has no shared test-helper package yet
 // (Phase 2 introduces a canonical test-factory).
 //
-// Verified 2026-04-21 against storage/ signatures:
+// Verified 2026-04-22 against storage/ signatures:
 //
 //	storage/db.go:18         sql.Open("sqlite", GetConnectionString())
 //	storage/webhooks.go:49   func NewWebhookStore(db *sql.DB) *WebhookStore
@@ -220,7 +229,7 @@ func TestWebhookManager_Stop_DrainsInflightRetries(t *testing.T) {
 //	storage/migrator.go:40   func (m *Migrator) Migrate() error
 //
 // Per CLAUDE.md §Testing: real in-memory SQLite — never mocked.
-func newInMemoryWebhookStore(t *testing.T) *storage.WebhookStore {
+func newInMemoryWebhookStore(t *testing.T) webhooks.Repository {
 	t.Helper()
 
 	// modernc.org/sqlite accepts `:memory:` directly; the import side-effect
@@ -237,5 +246,5 @@ func newInMemoryWebhookStore(t *testing.T) *storage.WebhookStore {
 	migrator := storage.NewMigrator(db)
 	require.NoError(t, migrator.Migrate(), "run migrations on in-memory sqlite")
 
-	return storage.NewWebhookStore(db)
+	return webhooks.NewRepository(db)
 }

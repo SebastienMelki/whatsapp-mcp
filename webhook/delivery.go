@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,24 +12,24 @@ import (
 	"net/http"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/webhooks"
 )
 
 // deliverWebhook sends a webhook payload via HTTP POST with retry logic.
-func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, payload WebhookPayload, attempt int) error {
+func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload WebhookPayload, attempt int) error {
 	m.log.Printf("Delivering webhook: webhook_id=%s payload_id=%s attempt=%d url=%s",
 		webhook.ID, payload.ID, attempt, webhook.URL)
 
 	// Serialize payload to JSON
 	jsonData, err := json.Marshal(payload)
 	if err != nil {
-		return m.recordFailure(webhook, payload, attempt, 0, fmt.Errorf("failed to marshal payload: %w", err))
+		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to marshal payload: %w", err))
 	}
 
 	// Create HTTP request
 	req, err := http.NewRequest("POST", webhook.URL, bytes.NewBuffer(jsonData))
 	if err != nil {
-		return m.recordFailure(webhook, payload, attempt, 0, fmt.Errorf("failed to create request: %w", err))
+		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to create request: %w", err))
 	}
 
 	// Set headers
@@ -45,7 +46,7 @@ func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, pay
 
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return m.recordFailure(webhook, payload, attempt, 0, fmt.Errorf("request failed: %w", err))
+		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("request failed: %w", err))
 	}
 	defer resp.Body.Close()
 
@@ -54,7 +55,7 @@ func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, pay
 		// Read response body only for error reporting (with 1MB limit to prevent memory exhaustion)
 		limitedReader := io.LimitReader(resp.Body, 1024*1024)
 		body, _ := io.ReadAll(limitedReader)
-		return m.recordFailure(webhook, payload, attempt, resp.StatusCode,
+		return m.recordFailure(m.ctx, webhook, payload, attempt, resp.StatusCode,
 			fmt.Errorf("unexpected status code %d: %s", resp.StatusCode, string(body)))
 	}
 
@@ -63,7 +64,7 @@ func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, pay
 		webhook.ID, payload.ID, resp.StatusCode)
 
 	// Record successful delivery
-	deliveryAttempt := storage.DeliveryAttempt{
+	deliveryAttempt := webhooks.DeliveryAttempt{
 		WebhookID:     webhook.ID,
 		PayloadID:     payload.ID,
 		EventType:     payload.EventType,
@@ -73,7 +74,7 @@ func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, pay
 		AttemptedAt:   time.Now(),
 	}
 
-	if err := m.store.RecordDelivery(deliveryAttempt); err != nil {
+	if err := m.repo.RecordDelivery(m.ctx, deliveryAttempt); err != nil {
 		m.log.Printf("Warning: Failed to record successful delivery: %v", err)
 	}
 
@@ -81,11 +82,11 @@ func (m *WebhookManager) deliverWebhook(webhook storage.WebhookRegistration, pay
 }
 
 // recordFailure logs a failed delivery attempt.
-func (m *WebhookManager) recordFailure(webhook storage.WebhookRegistration, payload WebhookPayload, attempt int, statusCode int, err error) error {
+func (m *WebhookManager) recordFailure(ctx context.Context, webhook webhooks.Registration, payload WebhookPayload, attempt int, statusCode int, err error) error {
 	m.log.Printf("Webhook delivery failed: webhook_id=%s payload_id=%s attempt=%d error=%v",
 		webhook.ID, payload.ID, attempt, err)
 
-	deliveryAttempt := storage.DeliveryAttempt{
+	deliveryAttempt := webhooks.DeliveryAttempt{
 		WebhookID:     webhook.ID,
 		PayloadID:     payload.ID,
 		EventType:     payload.EventType,
@@ -96,7 +97,7 @@ func (m *WebhookManager) recordFailure(webhook storage.WebhookRegistration, payl
 		AttemptedAt:   time.Now(),
 	}
 
-	if dbErr := m.store.RecordDelivery(deliveryAttempt); dbErr != nil {
+	if dbErr := m.repo.RecordDelivery(ctx, deliveryAttempt); dbErr != nil {
 		m.log.Printf("Warning: Failed to record delivery failure: %v", dbErr)
 	}
 
