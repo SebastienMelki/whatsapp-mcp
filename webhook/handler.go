@@ -385,7 +385,11 @@ func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookI
 	ctx := r.Context()
 
 	if err := h.repo.DeleteWebhook(ctx, webhookID); err != nil {
-		http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
+		if strings.Contains(err.Error(), "webhook not found:") {
+			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
+		} else {
+			errorResponse(w, "Internal server error", http.StatusInternalServerError)
+		}
 		return
 	}
 
