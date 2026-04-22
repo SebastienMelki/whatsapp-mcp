@@ -2,6 +2,7 @@ package webhooks_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -94,8 +95,9 @@ func TestRepository_UpsertWebhook_UpdatesExisting(t *testing.T) {
 	assert.Equal(t, false, got.Active)
 }
 
-// TestRepository_GetWebhook_NotFoundReturnsError verifies the "webhook not found: <id>"
-// error string is returned (not nil) for a missing webhook (RESEARCH §Security Domain).
+// TestRepository_GetWebhook_NotFoundReturnsError verifies the ErrWebhookNotFound
+// sentinel is returned (wrapped with the missing id) for a missing webhook
+// (plan 04-08 / D-7: callers use errors.Is, not string matching).
 func TestRepository_GetWebhook_NotFoundReturnsError(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
@@ -103,7 +105,9 @@ func TestRepository_GetWebhook_NotFoundReturnsError(t *testing.T) {
 	got, err := repo.GetWebhook(ctx, "non-existent")
 	require.Error(t, err)
 	assert.Nil(t, got)
-	assert.Contains(t, err.Error(), "webhook not found: non-existent")
+	assert.True(t, errors.Is(err, webhooks.ErrWebhookNotFound),
+		"expected errors.Is(err, ErrWebhookNotFound); got %v", err)
+	assert.Contains(t, err.Error(), "non-existent", "wrap should still preserve the id")
 }
 
 // TestRepository_ListWebhooks_ActiveOnlyFiltersInactive seeds 3 webhooks (2 active,
@@ -160,7 +164,9 @@ func TestRepository_UpdateWebhook_ReturnsNotFoundOnMissingID(t *testing.T) {
 		UpdatedAt:  time.Now(),
 	})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "webhook not found: no-such-webhook")
+	assert.True(t, errors.Is(err, webhooks.ErrWebhookNotFound),
+		"expected errors.Is(err, ErrWebhookNotFound); got %v", err)
+	assert.Contains(t, err.Error(), "no-such-webhook", "wrap should still preserve the id")
 }
 
 // TestRepository_UpdateWebhook_UpdatesFieldsOnExistingID verifies that a valid
@@ -207,7 +213,9 @@ func TestRepository_DeleteWebhook_NotFoundOnMissingID(t *testing.T) {
 
 	err := repo.DeleteWebhook(ctx, "no-such-webhook")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "webhook not found: no-such-webhook")
+	assert.True(t, errors.Is(err, webhooks.ErrWebhookNotFound),
+		"expected errors.Is(err, ErrWebhookNotFound); got %v", err)
+	assert.Contains(t, err.Error(), "no-such-webhook", "wrap should still preserve the id")
 }
 
 // TestRepository_RecordDelivery_InsertsRow seeds 3 delivery attempts (2 success, 1 failure)

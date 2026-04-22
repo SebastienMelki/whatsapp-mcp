@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -224,6 +225,14 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.CreateWebhook(ctx, reg); err != nil {
+		// Distinguish UNIQUE-url collisions (409) from generic insert failures
+		// (500) so API consumers can detect "already registered" without
+		// parsing an opaque 500 body. Classification via errors.Is keeps us
+		// robust to future repository error-message rewording.
+		if errors.Is(err, webhooks.ErrDuplicateURL) {
+			errorResponse(w, "Webhook URL already registered", http.StatusConflict)
+			return
+		}
 		http.Error(w, `{"error":"Failed to create webhook"}`, http.StatusInternalServerError)
 		return
 	}
@@ -311,7 +320,7 @@ func (h *Handler) GetWebhook(w http.ResponseWriter, r *http.Request, webhookID s
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
-		if strings.Contains(err.Error(), "webhook not found:") {
+		if errors.Is(err, webhooks.ErrWebhookNotFound) {
 			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		} else {
 			errorResponse(w, "Internal server error", http.StatusInternalServerError)
@@ -346,7 +355,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
-		if strings.Contains(err.Error(), "webhook not found:") {
+		if errors.Is(err, webhooks.ErrWebhookNotFound) {
 			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		} else {
 			errorResponse(w, "Internal server error", http.StatusInternalServerError)
@@ -429,7 +438,7 @@ func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookI
 	ctx := r.Context()
 
 	if err := h.repo.DeleteWebhook(ctx, webhookID); err != nil {
-		if strings.Contains(err.Error(), "webhook not found:") {
+		if errors.Is(err, webhooks.ErrWebhookNotFound) {
 			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		} else {
 			errorResponse(w, "Internal server error", http.StatusInternalServerError)
@@ -446,7 +455,7 @@ func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID 
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
-		if strings.Contains(err.Error(), "webhook not found:") {
+		if errors.Is(err, webhooks.ErrWebhookNotFound) {
 			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		} else {
 			errorResponse(w, "Internal server error", http.StatusInternalServerError)
@@ -497,7 +506,7 @@ func (h *Handler) GetWebhookStats(w http.ResponseWriter, r *http.Request, webhoo
 
 	// Check webhook exists
 	if _, err := h.repo.GetWebhook(ctx, webhookID); err != nil {
-		if strings.Contains(err.Error(), "webhook not found:") {
+		if errors.Is(err, webhooks.ErrWebhookNotFound) {
 			http.Error(w, `{"error":"Webhook not found"}`, http.StatusNotFound)
 		} else {
 			errorResponse(w, "Internal server error", http.StatusInternalServerError)

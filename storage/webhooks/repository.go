@@ -9,9 +9,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"whatsapp-mcp/storage/webhooks/sqlcgen"
+)
+
+// Domain error sentinels. Callers classify with errors.Is — the repository
+// returns these wrapped via fmt.Errorf("%w: ...") so detail (id, url) is
+// preserved alongside sentinel identity. Introduced with plan 04-08 to
+// replace the fragile strings.Contains(err.Error(), "webhook not found:")
+// pattern previously used at the HTTP boundary.
+var (
+	// ErrDuplicateURL is returned when CreateWebhook encounters a URL that is
+	// already registered (violates the UNIQUE constraint on webhook_registrations.url).
+	ErrDuplicateURL = errors.New("webhooks: duplicate URL")
+	// ErrWebhookNotFound is returned when a lookup/update/delete targets a
+	// webhook id that does not exist.
+	ErrWebhookNotFound = errors.New("webhooks: webhook not found")
 )
 
 // Registration is the webhook endpoint registration domain type.
@@ -92,10 +107,31 @@ func (r *repository) CreateWebhook(ctx context.Context, reg Registration) error 
 		CreatedAt:  reg.CreatedAt.Unix(),
 		UpdatedAt:  reg.UpdatedAt.Unix(),
 	}); err != nil {
+		// modernc.org/sqlite surfaces UNIQUE-constraint failures with a stable
+		// textual prefix. We classify here once so callers can use
+		// errors.Is(err, ErrDuplicateURL) at the HTTP boundary to return 409.
+		if isUniqueURLViolation(err) {
+			return fmt.Errorf("%w: url=%s: %v", ErrDuplicateURL, reg.URL, err)
+		}
 		return fmt.Errorf("failed to create webhook: %w", err)
 	}
 
 	return nil
+}
+
+// isUniqueURLViolation reports whether the driver error corresponds to a
+// UNIQUE constraint violation on webhook_registrations.url. The modernc.org
+// SQLite driver surfaces SQLITE_CONSTRAINT_UNIQUE (2067) as an error whose
+// Error() string contains both "UNIQUE constraint failed" and the column
+// path. We match on the column path to avoid misclassifying unique-index
+// violations on other columns (e.g. primary-key collisions on id).
+func isUniqueURLViolation(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") &&
+		strings.Contains(msg, "webhook_registrations.url")
 }
 
 // UpsertWebhook inserts a new webhook or updates an existing one if the ID already exists.
@@ -127,7 +163,7 @@ func (r *repository) GetWebhook(ctx context.Context, id string) (*Registration, 
 	row, err := r.q.GetWebhook(ctx, id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("webhook not found: %s", id)
+			return nil, fmt.Errorf("%w: id=%s", ErrWebhookNotFound, id)
 		}
 		return nil, fmt.Errorf("failed to get webhook: %w", err)
 	}
@@ -183,7 +219,7 @@ func (r *repository) UpdateWebhook(ctx context.Context, reg Registration) error 
 	}
 
 	if rows == 0 {
-		return fmt.Errorf("webhook not found: %s", reg.ID)
+		return fmt.Errorf("%w: id=%s", ErrWebhookNotFound, reg.ID)
 	}
 
 	return nil
@@ -198,7 +234,7 @@ func (r *repository) DeleteWebhook(ctx context.Context, id string) error {
 	}
 
 	if rows == 0 {
-		return fmt.Errorf("webhook not found: %s", id)
+		return fmt.Errorf("%w: id=%s", ErrWebhookNotFound, id)
 	}
 
 	return nil

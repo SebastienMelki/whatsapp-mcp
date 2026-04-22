@@ -13,6 +13,15 @@ import (
 	"whatsapp-mcp/storage/messaging/sqlcgen"
 )
 
+// ErrMessageNotFound is returned (wrapped) by lookups that can distinguish
+// "row absent" from "query failed". Note: the historical convention for
+// GetMessageByID / GetOldestMessage / GetChatByJID / GetMediaMetadata is to
+// return (nil, nil) on sql.ErrNoRows, which is preserved here for backward
+// compat — callers that want an explicit not-found error can wrap themselves
+// via fmt.Errorf("%w: ...", messaging.ErrMessageNotFound). Introduced with
+// plan 04-08 alongside the webhooks domain sentinels.
+var ErrMessageNotFound = errors.New("messaging: message not found")
+
 // Message represents a WhatsApp message.
 // Field shape mirrors the legacy storage.Message for caller compatibility.
 type Message struct {
