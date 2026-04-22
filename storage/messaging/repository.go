@@ -6,6 +6,7 @@ package messaging
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -42,6 +43,13 @@ type Message struct {
 	IsEphemeral         bool
 	EphemeralExpiration uint32
 	DeletedAt           *time.Time
+	// Phase 5 plan 10 MSG-08 / MSG-09 additive columns. Zero value means
+	// "not set" and yields SQL NULL in the underlying row.
+	VCardContent    string
+	LocationLat     float64
+	LocationLng     float64
+	LocationName    string
+	LocationAddress string
 }
 
 // MessageWithNames represents a message with sender and chat names from the database view.
@@ -139,6 +147,29 @@ type EditHistoryEntry struct {
 	NewContent string
 }
 
+// PollOption is one option of a poll-creation message (MSG-04). OptionHash
+// = SHA-256(OptionName) — stored so later encrypted votes (which carry only
+// option-name hashes) can be resolved back to 0-based OptionIndex values.
+type PollOption struct {
+	ID            int64
+	PollMessageID string
+	OptionIndex   int
+	OptionName    string
+	OptionHash    []byte
+}
+
+// PollVote is one voter's selection on a poll (MSG-04). SelectedIndices are
+// 0-based indices into the original poll's Options slice; they are stored
+// as a JSON-encoded integer array under the hood so the repo layer can
+// accept/return a plain []int.
+type PollVote struct {
+	ID              int64
+	PollMessageID   string
+	VoterJID        string
+	SelectedIndices []int
+	VotedAt         time.Time
+}
+
 // PendingMutation is a staged edit/revoke/reaction/poll-vote whose target
 // message has not yet been stored (MSG-13). The orphan-mutation drain
 // mechanism looks entries up by TargetMessageID on every SaveMessage call
@@ -208,6 +239,12 @@ type Repository interface {
 	// Message mutations (MSG-01 / MSG-02)
 	UpdateMessageText(ctx context.Context, messageID, text string) error
 	MarkMessageDeleted(ctx context.Context, messageID string, at time.Time) error
+	// Poll options (MSG-04) — populated when a poll-creation message arrives.
+	SavePollOption(ctx context.Context, o PollOption) error
+	GetPollOptions(ctx context.Context, pollMessageID string) ([]PollOption, error)
+	// Poll votes (MSG-04, D-11) — populated after adapter-side decryption.
+	SavePollVote(ctx context.Context, v PollVote) error
+	GetPollVotes(ctx context.Context, pollMessageID string) ([]PollVote, error)
 	// Pending mutations (MSG-13 — orphan edit/revoke/reaction/poll_vote storage)
 	SavePendingMutation(ctx context.Context, m PendingMutation) error
 	DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error)
@@ -257,6 +294,15 @@ func fromRowMessage(row sqlcgen.GetMessageByIDRow) Message {
 		t := time.Unix(row.DeletedAt.Int64, 0)
 		m.DeletedAt = &t
 	}
+	m.VCardContent = row.VcardContent.String
+	if row.LocationLat.Valid {
+		m.LocationLat = row.LocationLat.Float64
+	}
+	if row.LocationLng.Valid {
+		m.LocationLng = row.LocationLng.Float64
+	}
+	m.LocationName = row.LocationName.String
+	m.LocationAddress = row.LocationAddress.String
 	return m
 }
 
@@ -401,7 +447,18 @@ func fromRowMediaMetadata(row sqlcgen.MediaMetadatum) MediaMetadata {
 // ============================================================================
 
 func (r *repository) SaveMessage(ctx context.Context, msg Message) error {
-	if err := r.q.SaveMessageExt(ctx, sqlcgen.SaveMessageExtParams{
+	if err := r.q.SaveMessageExt(ctx, saveMessageExtParams(msg)); err != nil {
+		return fmt.Errorf("messaging: save message: %w", err)
+	}
+	return nil
+}
+
+// saveMessageExtParams builds SaveMessageExtParams from a domain Message,
+// mapping empty / zero-value fields to SQL NULLs so the generated row is
+// identical to what a Phase-2 legacy caller would produce when they don't
+// populate the Phase-5 additive columns.
+func saveMessageExtParams(msg Message) sqlcgen.SaveMessageExtParams {
+	return sqlcgen.SaveMessageExtParams{
 		ID:                  msg.ID,
 		ChatJid:             msg.ChatJID,
 		SenderJid:           msg.SenderJID,
@@ -413,10 +470,12 @@ func (r *repository) SaveMessage(ctx context.Context, msg Message) error {
 		IsViewOnce:          sql.NullBool{Bool: msg.IsViewOnce, Valid: true},
 		IsEphemeral:         sql.NullBool{Bool: msg.IsEphemeral, Valid: true},
 		EphemeralExpiration: sql.NullInt64{Int64: int64(msg.EphemeralExpiration), Valid: msg.EphemeralExpiration != 0},
-	}); err != nil {
-		return fmt.Errorf("messaging: save message: %w", err)
+		VcardContent:        sql.NullString{String: msg.VCardContent, Valid: msg.VCardContent != ""},
+		LocationLat:         sql.NullFloat64{Float64: msg.LocationLat, Valid: msg.LocationLat != 0 || msg.LocationLng != 0},
+		LocationLng:         sql.NullFloat64{Float64: msg.LocationLng, Valid: msg.LocationLat != 0 || msg.LocationLng != 0},
+		LocationName:        sql.NullString{String: msg.LocationName, Valid: msg.LocationName != ""},
+		LocationAddress:     sql.NullString{String: msg.LocationAddress, Valid: msg.LocationAddress != ""},
 	}
-	return nil
 }
 
 // SaveBulk saves multiple messages in a single transaction per D-04 (internal tx — not public).
@@ -429,19 +488,7 @@ func (r *repository) SaveBulk(ctx context.Context, messages []Message) error {
 
 	qtx := r.q.WithTx(tx)
 	for _, msg := range messages {
-		if err := qtx.SaveMessageExt(ctx, sqlcgen.SaveMessageExtParams{
-			ID:                  msg.ID,
-			ChatJid:             msg.ChatJID,
-			SenderJid:           msg.SenderJID,
-			Text:                sql.NullString{String: msg.Text, Valid: msg.Text != ""},
-			Timestamp:           msg.Timestamp.Unix(),
-			IsFromMe:            msg.IsFromMe,
-			MessageType:         msg.MessageType,
-			QuotedMessageID:     sql.NullString{String: msg.QuotedMessageID, Valid: msg.QuotedMessageID != ""},
-			IsViewOnce:          sql.NullBool{Bool: msg.IsViewOnce, Valid: true},
-			IsEphemeral:         sql.NullBool{Bool: msg.IsEphemeral, Valid: true},
-			EphemeralExpiration: sql.NullInt64{Int64: int64(msg.EphemeralExpiration), Valid: msg.EphemeralExpiration != 0},
-		}); err != nil {
+		if err := qtx.SaveMessageExt(ctx, saveMessageExtParams(msg)); err != nil {
 			return fmt.Errorf("messaging: bulk insert message %s: %w", msg.ID, err)
 		}
 	}
@@ -1134,4 +1181,105 @@ func (r *repository) MarkMessageDeleted(ctx context.Context, messageID string, a
 		return fmt.Errorf("messaging: mark message deleted: %w", err)
 	}
 	return nil
+}
+
+// ============================================================================
+// Poll options + votes (MSG-04, D-11)
+// ============================================================================
+
+func (r *repository) SavePollOption(ctx context.Context, o PollOption) error {
+	if err := r.q.SavePollOption(ctx, sqlcgen.SavePollOptionParams{
+		PollMessageID: o.PollMessageID,
+		OptionIndex:   int64(o.OptionIndex),
+		OptionName:    o.OptionName,
+		OptionHash:    o.OptionHash,
+	}); err != nil {
+		return fmt.Errorf("messaging: save poll option: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetPollOptions(ctx context.Context, pollMessageID string) ([]PollOption, error) {
+	rows, err := r.q.GetPollOptions(ctx, pollMessageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get poll options: %w", err)
+	}
+	out := make([]PollOption, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, PollOption{
+			ID:            row.ID,
+			PollMessageID: row.PollMessageID,
+			OptionIndex:   int(row.OptionIndex),
+			OptionName:    row.OptionName,
+			OptionHash:    row.OptionHash,
+		})
+	}
+	return out, nil
+}
+
+func (r *repository) SavePollVote(ctx context.Context, v PollVote) error {
+	indices, err := marshalIntSlice(v.SelectedIndices)
+	if err != nil {
+		return fmt.Errorf("messaging: save poll vote: marshal indices: %w", err)
+	}
+	if err := r.q.SavePollVote(ctx, sqlcgen.SavePollVoteParams{
+		PollMessageID:   v.PollMessageID,
+		VoterJid:        v.VoterJID,
+		SelectedIndices: indices,
+		VotedAt:         v.VotedAt.Unix(),
+	}); err != nil {
+		return fmt.Errorf("messaging: save poll vote: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetPollVotes(ctx context.Context, pollMessageID string) ([]PollVote, error) {
+	rows, err := r.q.GetPollVotes(ctx, pollMessageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get poll votes: %w", err)
+	}
+	out := make([]PollVote, 0, len(rows))
+	for _, row := range rows {
+		indices, err := unmarshalIntSlice(row.SelectedIndices)
+		if err != nil {
+			return nil, fmt.Errorf("messaging: get poll votes: unmarshal indices for %s: %w", row.VoterJid, err)
+		}
+		out = append(out, PollVote{
+			ID:              row.ID,
+			PollMessageID:   row.PollMessageID,
+			VoterJID:        row.VoterJid,
+			SelectedIndices: indices,
+			VotedAt:         time.Unix(row.VotedAt, 0),
+		})
+	}
+	return out, nil
+}
+
+// marshalIntSlice / unmarshalIntSlice encode SelectedIndices as a JSON array
+// for storage under selected_indices TEXT. Empty input maps to the literal
+// JSON "[]" so round-tripping preserves "voted but selected nothing" — a
+// legal poll state whatsmeow can surface when the voter clears their vote.
+func marshalIntSlice(xs []int) (string, error) {
+	if xs == nil {
+		xs = []int{}
+	}
+	b, err := json.Marshal(xs)
+	if err != nil {
+		return "", fmt.Errorf("json marshal: %w", err)
+	}
+	return string(b), nil
+}
+
+func unmarshalIntSlice(s string) ([]int, error) {
+	if s == "" {
+		return []int{}, nil
+	}
+	var out []int
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil, fmt.Errorf("json unmarshal: %w", err)
+	}
+	if out == nil {
+		out = []int{}
+	}
+	return out, nil
 }

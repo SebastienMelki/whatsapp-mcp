@@ -153,6 +153,10 @@ func (c *Client) dispatch(evt Event) {
 		c.handleMessageRevoke(v)
 	case ReactionEvent:
 		c.handleReaction(v)
+	case PollCreated:
+		c.handlePollCreated(v)
+	case PollVoted:
+		c.handlePollVoted(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:

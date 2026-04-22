@@ -16,7 +16,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetMessageByID :one
 SELECT id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type,
-       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at,
+       vcard_content, location_lat, location_lng, location_name, location_address
 FROM messages
 WHERE id = ?;
 

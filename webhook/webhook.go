@@ -256,6 +256,11 @@ func buildMessagePayload(msg messaging.MessageWithNames) (EventType, MessageEven
 		IsViewOnce:          msg.IsViewOnce,
 		IsEphemeral:         msg.IsEphemeral,
 		EphemeralExpiration: msg.EphemeralExpiration,
+		VCardContent:        msg.VCardContent,
+		LocationLat:         msg.LocationLat,
+		LocationLng:         msg.LocationLng,
+		LocationName:        msg.LocationName,
+		LocationAddress:     msg.LocationAddress,
 	}
 
 	// Add media metadata if present

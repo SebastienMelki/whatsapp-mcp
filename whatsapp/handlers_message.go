@@ -2,6 +2,7 @@ package whatsapp
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"time"
@@ -31,6 +32,29 @@ type MessageMutationWebhookPayload struct {
 	Text      string     `json:"text,omitempty"`
 	Timestamp time.Time  `json:"timestamp"`
 	EditedAt  *time.Time `json:"edited_at,omitempty"`
+}
+
+// PollCreatedWebhookPayload mirrors webhook.PollCreatedEventData (JSON tags
+// kept in sync). Used for EventPollCreated emissions from handlePollCreated
+// (MSG-04).
+type PollCreatedWebhookPayload struct {
+	MessageID string    `json:"message_id"`
+	ChatJID   string    `json:"chat_jid"`
+	SenderJID string    `json:"sender_jid"`
+	Timestamp time.Time `json:"timestamp"`
+	Question  string    `json:"question"`
+	Options   []string  `json:"options"`
+}
+
+// PollVotedWebhookPayload mirrors webhook.PollVotedEventData (JSON tags kept
+// in sync). Used for EventPollVoted emissions from handlePollVoted (MSG-04,
+// D-11). SelectedIndices are 0-based indices into the original poll's Options.
+type PollVotedWebhookPayload struct {
+	PollMessageID   string    `json:"poll_message_id"`
+	ChatJID         string    `json:"chat_jid"`
+	VoterJID        string    `json:"voter_jid"`
+	Timestamp       time.Time `json:"timestamp"`
+	SelectedIndices []int     `json:"selected_indices"`
 }
 
 // handleMessage processes a live IncomingMessage translated by the adapter.
@@ -66,6 +90,11 @@ func (c *Client) handleMessage(msg IncomingMessage) {
 		IsViewOnce:          msg.IsViewOnce,
 		IsEphemeral:         msg.IsEphemeral,
 		EphemeralExpiration: msg.EphemeralExpiration,
+		VCardContent:        msg.VCardContent,
+		LocationLat:         msg.LocationLat,
+		LocationLng:         msg.LocationLng,
+		LocationName:        msg.LocationName,
+		LocationAddress:     msg.LocationAddress,
 	}
 
 	// skip saving poll-related messages
@@ -152,6 +181,11 @@ func (c *Client) handleMessage(msg IncomingMessage) {
 				IsViewOnce:          data.IsViewOnce,
 				IsEphemeral:         data.IsEphemeral,
 				EphemeralExpiration: data.EphemeralExpiration,
+				VCardContent:        data.VCardContent,
+				LocationLat:         data.LocationLat,
+				LocationLng:         data.LocationLng,
+				LocationName:        data.LocationName,
+				LocationAddress:     data.LocationAddress,
 			},
 			ChatName:          chatName,
 			SenderPushName:    senderPushName,
@@ -405,6 +439,22 @@ func (c *Client) drainPendingMutationsFor(ctx context.Context, messageID string)
 			} else {
 				c.applyRevoke(ctx, rv)
 			}
+		case "poll_vote":
+			var pv PollVoted
+			if err := json.Unmarshal([]byte(p.Payload), &pv); err != nil {
+				c.log.Errorf("drain: unmarshal poll_vote %d: %v", p.ID, err)
+				break
+			}
+			// Re-resolve indices against the now-present poll_options rows.
+			opts, err := c.msgRepo.GetPollOptions(ctx, pv.PollMessageID)
+			if err != nil || len(opts) == 0 {
+				c.log.Warnf("drain: poll_vote %d: still no options for %s (err=%v)", p.ID, pv.PollMessageID, err)
+				break
+			}
+			pv.SelectedIndices = resolvePollVoteIndices(opts, pv.RawHashes)
+			chatJID := c.normalizeJID(ctx, pv.ChatJID).String()
+			voterJID := c.normalizeJID(ctx, pv.VoterJID).String()
+			c.applyPollVote(ctx, pv, chatJID, voterJID)
 		default:
 			c.log.Warnf("drain: unknown mutation_type %q on row %d", p.MutationType, p.ID)
 		}
@@ -412,6 +462,132 @@ func (c *Client) drainPendingMutationsFor(ctx context.Context, messageID string)
 			c.log.Errorf("drain: delete pending mutation %d: %v", p.ID, err)
 		}
 	}
+}
+
+// -----------------------------------------------------------------------------
+// MSG-04 poll handlers
+// -----------------------------------------------------------------------------
+
+// handlePollCreated persists one poll_options row per option (indexed, with
+// SHA-256(option_name) stored so later votes can be resolved to indices)
+// then emits the poll.created webhook. Hits drainPendingMutationsFor against
+// the poll message ID so any vote-before-poll orphans queued in
+// pending_mutations get applied now that the options are on disk.
+func (c *Client) handlePollCreated(p PollCreated) {
+	ctx := WithCorrelationID(c.ctx, newCorrelationID())
+	chatJID := c.normalizeJID(ctx, p.ChatJID).String()
+	senderJID := c.normalizeJID(ctx, p.SenderJID).String()
+
+	for i, name := range p.Options {
+		sum := sha256.Sum256([]byte(name))
+		if err := c.msgRepo.SavePollOption(ctx, messaging.PollOption{
+			PollMessageID: p.MessageID,
+			OptionIndex:   i,
+			OptionName:    name,
+			OptionHash:    sum[:],
+		}); err != nil {
+			c.log.Errorf("handlePollCreated: save option %d for %s: %v", i, p.MessageID, err)
+		}
+	}
+
+	// Fast-path drain: any poll_vote row stashed before the creation message
+	// arrived is now resolvable.
+	c.drainPendingMutationsFor(ctx, p.MessageID)
+
+	if c.webhookManager == nil {
+		return
+	}
+	payload := PollCreatedWebhookPayload{
+		MessageID: p.MessageID,
+		ChatJID:   chatJID,
+		SenderJID: senderJID,
+		Timestamp: p.Timestamp,
+		Question:  p.Question,
+		Options:   p.Options,
+	}
+	if err := c.webhookManager.EmitEvent(ctx, "poll.created", payload); err != nil {
+		c.log.Errorf("handlePollCreated: emit webhook: %v", err)
+	}
+}
+
+// handlePollVoted looks up the poll's stored option hashes, resolves the
+// adapter-provided RawHashes to 0-based indices, persists the vote, and
+// emits the poll.voted webhook (MSG-04, D-11). Votes whose target poll is
+// not yet known (GetPollOptions returns empty) are stashed into
+// pending_mutations with mutation_type="poll_vote" and drained when the poll
+// creation message arrives.
+func (c *Client) handlePollVoted(v PollVoted) {
+	ctx := WithCorrelationID(c.ctx, newCorrelationID())
+	chatJID := c.normalizeJID(ctx, v.ChatJID).String()
+	voterJID := c.normalizeJID(ctx, v.VoterJID).String()
+
+	opts, err := c.msgRepo.GetPollOptions(ctx, v.PollMessageID)
+	if err != nil {
+		c.log.Errorf("handlePollVoted: lookup options for %s: %v", v.PollMessageID, err)
+		return
+	}
+	if len(opts) == 0 {
+		// Orphan vote — poll creation has not landed yet. Stash and drain later.
+		c.stashPendingMutation(ctx, messaging.PendingMutation{
+			MutationType:    "poll_vote",
+			TargetMessageID: v.PollMessageID,
+			ChatJID:         chatJID,
+			SenderJID:       voterJID,
+			ReceivedAt:      v.Timestamp,
+			ExpiresAt:       v.Timestamp.Add(c.pendingMutationsTTL),
+		}, v)
+		return
+	}
+
+	v.SelectedIndices = resolvePollVoteIndices(opts, v.RawHashes)
+	c.applyPollVote(ctx, v, chatJID, voterJID)
+}
+
+// applyPollVote writes the resolved vote to poll_votes and emits the
+// poll.voted webhook. Split out from handlePollVoted so the drain path can
+// invoke it directly after re-resolving indices.
+func (c *Client) applyPollVote(ctx context.Context, v PollVoted, chatJID, voterJID string) {
+	if err := c.msgRepo.SavePollVote(ctx, messaging.PollVote{
+		PollMessageID:   v.PollMessageID,
+		VoterJID:        voterJID,
+		SelectedIndices: v.SelectedIndices,
+		VotedAt:         v.Timestamp,
+	}); err != nil {
+		c.log.Errorf("applyPollVote: save for %s: %v", v.PollMessageID, err)
+	}
+
+	if c.webhookManager == nil {
+		return
+	}
+	payload := PollVotedWebhookPayload{
+		PollMessageID:   v.PollMessageID,
+		ChatJID:         chatJID,
+		VoterJID:        voterJID,
+		Timestamp:       v.Timestamp,
+		SelectedIndices: v.SelectedIndices,
+	}
+	if err := c.webhookManager.EmitEvent(ctx, "poll.voted", payload); err != nil {
+		c.log.Errorf("applyPollVote: emit webhook: %v", err)
+	}
+}
+
+// resolvePollVoteIndices maps each raw SHA-256 option hash to its 0-based
+// option_index using the stored poll_options rows. Unknown hashes are
+// silently dropped (T-05-30 mitigation: the adapter does not guess indices
+// when a hash does not match a known option). Returns a non-nil slice so
+// JSON round-trip is consistent even for "cleared" votes.
+func resolvePollVoteIndices(opts []messaging.PollOption, rawHashes [][]byte) []int {
+	hashToIndex := make(map[string]int, len(opts))
+	for _, o := range opts {
+		hashToIndex[string(o.OptionHash)] = o.OptionIndex
+	}
+	out := make([]int, 0, len(rawHashes))
+	for _, h := range rawHashes {
+		if idx, ok := hashToIndex[string(h)]; ok {
+			out = append(out, idx)
+		}
+	}
+	return out
 }
 
 // drainAllApplicablePendingMutations scans pending_mutations and applies any

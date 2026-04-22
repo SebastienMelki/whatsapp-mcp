@@ -17,5 +17,6 @@ LIMIT 1;
 -- name: SaveMessageExt :exec
 INSERT OR REPLACE INTO messages
   (id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type,
-   quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+   quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration,
+   vcard_content, location_lat, location_lng, location_name, location_address)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

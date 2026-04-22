@@ -120,6 +120,15 @@ type PendingMutation struct {
 	CreatedAt       sql.NullTime
 }
 
+type PollOption struct {
+	ID            int64
+	PollMessageID string
+	OptionIndex   int64
+	OptionName    string
+	OptionHash    []byte
+	CreatedAt     sql.NullTime
+}
+
 type PollVote struct {
 	ID              int64
 	PollMessageID   string

@@ -54,6 +54,14 @@ type MessageEventData struct {
 	ReactionsSummary    map[string]int `json:"reactions_summary,omitempty"`
 	EditedAt            *time.Time     `json:"edited_at,omitempty"`
 	EditCount           int            `json:"edit_count,omitempty"`
+
+	// Phase 5 plan 10 additive fields (MSG-08 contact / MSG-09 location).
+	// All omitempty so existing consumers see identical JSON.
+	VCardContent    string  `json:"vcard_content,omitempty"`
+	LocationLat     float64 `json:"location_lat,omitempty"`
+	LocationLng     float64 `json:"location_lng,omitempty"`
+	LocationName    string  `json:"location_name,omitempty"`
+	LocationAddress string  `json:"location_address,omitempty"`
 }
 
 // ReactionEventData is delivered on EventMessageReacted ("message.reacted").

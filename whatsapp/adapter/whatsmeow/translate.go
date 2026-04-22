@@ -646,10 +646,11 @@ func callEventFromBasic(m types.BasicCallMeta, typ, reason string) whatsapp.Call
 	}
 }
 
-// enrichIncomingMessage copies the MSG-05 (quoted), MSG-06 (view-once) and
-// MSG-07 (ephemeral) fields from the whatsmeow *events.Message onto the
-// already-translated domain IncomingMessage. Kept separate from
-// translateMessage so the Phase 3 shape of translateMessage stays minimal.
+// enrichIncomingMessage copies the MSG-05 (quoted), MSG-06 (view-once),
+// MSG-07 (ephemeral), MSG-08 (contact vCard) and MSG-09 (location) fields
+// from the whatsmeow *events.Message onto the already-translated domain
+// IncomingMessage. Kept separate from translateMessage so the Phase 3 shape
+// of translateMessage stays minimal.
 //
 // EphemeralExpiration is sourced from v.RawMessage (pre-unwrap) because
 // whatsmeow unwraps EphemeralMessage before the handler is called; the
@@ -671,7 +672,67 @@ func (a *Adapter) enrichIncomingMessage(msg whatsapp.IncomingMessage, v *events.
 		// whatever extractText produced with the neutral placeholder.
 		msg.Text = "[View Once]"
 	}
+	enrichContactLocation(&msg, v.Message)
 	return msg
+}
+
+// enrichContactLocation populates MSG-08 (contact / contact array) and
+// MSG-09 (location / live location) fields onto msg. Operates on the
+// unwrapped *waE2E.Message so history-sync callers can reuse it. ContactsArray
+// concatenates per-contact vCards with '\n' — the intended display strategy
+// per 05-RESEARCH; if text is empty, fall back to a "[Contact: Name]" label
+// so the messages.text column is never blank when the payload is a contact.
+func enrichContactLocation(msg *whatsapp.IncomingMessage, wa *waE2E.Message) {
+	if wa == nil {
+		return
+	}
+	if cm := wa.GetContactMessage(); cm != nil {
+		msg.VCardContent = cm.GetVcard()
+		if msg.Text == "" {
+			if name := cm.GetDisplayName(); name != "" {
+				msg.Text = "[Contact: " + name + "]"
+			} else {
+				msg.Text = "[Contact]"
+			}
+		}
+		return
+	}
+	if cam := wa.GetContactsArrayMessage(); cam != nil {
+		var combined string
+		for i, c := range cam.GetContacts() {
+			if i > 0 {
+				combined += "\n"
+			}
+			combined += c.GetVcard()
+		}
+		msg.VCardContent = combined
+		if msg.Text == "" {
+			if name := cam.GetDisplayName(); name != "" {
+				msg.Text = "[Contacts: " + name + "]"
+			} else {
+				msg.Text = "[Contacts]"
+			}
+		}
+		return
+	}
+	if lm := wa.GetLocationMessage(); lm != nil {
+		msg.LocationLat = lm.GetDegreesLatitude()
+		msg.LocationLng = lm.GetDegreesLongitude()
+		msg.LocationName = lm.GetName()
+		msg.LocationAddress = lm.GetAddress()
+		if msg.Text == "" {
+			msg.Text = "[Location]"
+		}
+		return
+	}
+	if llm := wa.GetLiveLocationMessage(); llm != nil {
+		msg.LocationLat = llm.GetDegreesLatitude()
+		msg.LocationLng = llm.GetDegreesLongitude()
+		msg.MessageType = "live_location"
+		if msg.Text == "" {
+			msg.Text = "[Live Location]"
+		}
+	}
 }
 
 // translatePresence converts *events.ChatPresence to whatsapp.TypingUpdate.

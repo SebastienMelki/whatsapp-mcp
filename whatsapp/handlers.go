@@ -55,6 +55,13 @@ type messageData struct {
 	IsViewOnce          bool
 	IsEphemeral         bool
 	EphemeralExpiration uint32
+
+	// Phase 5 plan 10 (MSG-08, MSG-09) additive fields.
+	VCardContent    string
+	LocationLat     float64
+	LocationLng     float64
+	LocationName    string
+	LocationAddress string
 }
 
 // getGroupInfoCached fetches group info with database caching to avoid excessive API calls.
@@ -166,6 +173,11 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 		IsViewOnce:          data.IsViewOnce,
 		IsEphemeral:         data.IsEphemeral,
 		EphemeralExpiration: data.EphemeralExpiration,
+		VCardContent:        data.VCardContent,
+		LocationLat:         data.LocationLat,
+		LocationLng:         data.LocationLng,
+		LocationName:        data.LocationName,
+		LocationAddress:     data.LocationAddress,
 	}
 
 	if err := c.msgRepo.SaveMessage(ctx, msg); err != nil {

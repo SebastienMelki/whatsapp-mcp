@@ -10,12 +10,10 @@ import (
 )
 
 const getPollVotes = `-- name: GetPollVotes :many
-);
-
 SELECT id, poll_message_id, voter_jid, selected_indices, voted_at
 FROM poll_votes
 WHERE poll_message_id = ?
-ORDER BY voted_at A
+ORDER BY voted_at ASC
 `
 
 type GetPollVotesRow struct {
@@ -57,9 +55,11 @@ func (q *Queries) GetPollVotes(ctx context.Context, pollMessageID string) ([]Get
 
 const savePollVote = `-- name: SavePollVote :exec
 
-INSERT OR REPLACE INTO poll_votes
-  (poll_message_id, voter_jid, selected_indices, voted_at)
-VALUES (?, ?, ?,
+INSERT INTO poll_votes (poll_message_id, voter_jid, selected_indices, voted_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(poll_message_id, voter_jid) DO UPDATE SET
+    selected_indices = excluded.selected_indices,
+    voted_at = excluded.voted_at
 `
 
 type SavePollVoteParams struct {
@@ -69,8 +69,9 @@ type SavePollVoteParams struct {
 	VotedAt         int64
 }
 
-// Queries for the poll_votes table (MSG-04, D-11). Skeleton bodies only —
-// wired into repository methods in subsequent Phase 5 plans.
+// Queries for the poll_votes table (MSG-04, D-11). Votes are decrypted
+// adapter-side; the domain handler resolves RawHashes against poll_options
+// and persists the resulting 0-based SelectedIndices as a JSON array string.
 func (q *Queries) SavePollVote(ctx context.Context, arg SavePollVoteParams) error {
 	_, err := q.db.ExecContext(ctx, savePollVote,
 		arg.PollMessageID,
