@@ -431,13 +431,19 @@ func (c *Client) handleMessage(evt *events.Message) {
 						// update status based on error type
 						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
-							c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "expired", nil, err)
+							if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "expired", nil, err); dbErr != nil {
+								c.log.Warnf("Failed to update download status for %s: %v", msgID, dbErr)
+							}
 						} else {
-							c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "failed", nil, err)
+							if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "failed", nil, err); dbErr != nil {
+								c.log.Warnf("Failed to update download status for %s: %v", msgID, dbErr)
+							}
 						}
 					} else {
 						// update status with file path on success
-						c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "downloaded", &filePath, nil)
+						if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "downloaded", &filePath, nil); dbErr != nil {
+							c.log.Warnf("Failed to update download status for %s: %v", msgID, dbErr)
+						}
 					}
 				}(mediaMetadata, info.ID)
 			} else {
