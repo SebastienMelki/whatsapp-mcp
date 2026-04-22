@@ -158,8 +158,11 @@ func main() {
 			if evt.Event == "code" {
 				fmt.Println("\nScan the QR code below:")
 				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
-				fmt.Println("\nQR Code also saved to qr.png")
-				qrcode.WriteFile(evt.Code, qrcode.Low, 256, paths.QRCodePath)
+				if err := qrcode.WriteFile(evt.Code, qrcode.Low, 256, paths.QRCodePath); err != nil {
+					log.Printf("Warning: failed to save QR code to %s: %v", paths.QRCodePath, err)
+				} else {
+					fmt.Println("\nQR Code also saved to qr.png")
+				}
 			} else {
 				log.Println("QR event:", evt.Event)
 			}
