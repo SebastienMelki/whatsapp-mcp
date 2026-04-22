@@ -320,15 +320,8 @@ func (a *Adapter) SetEventHandler(fn func(whatsapp.Event)) {
 	a.onEvt = fn
 }
 
-// Download is stubbed in Task 1 — the real implementation lives in download.go (Task 3).
-// This stub exists only so the compile-time assertion below passes.
-func (a *Adapter) Download(ctx context.Context, ref whatsapp.MediaRef) ([]byte, error) {
-	return nil, whatsapp.ErrMediaUnavailable
-}
-
-// rawEventHandler is stubbed in Task 1 — the real implementation lives in translate.go (Task 3).
-// This stub exists so New() can register it via AddEventHandler.
-func (a *Adapter) rawEventHandler(raw any) {}
+// Download is implemented in download.go.
+// rawEventHandler is implemented in translate.go.
 
 // wrapJID converts a whatsmeow types.JID to a domain whatsapp.JID.
 // Returns the zero JID on parse error (impossible for valid types.JID, but defensive).
