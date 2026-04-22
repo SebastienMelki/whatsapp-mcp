@@ -348,7 +348,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 		if wh.Secret != "" && *req.Secret == "" {
 			// Surface the intentional-but-surprising behavior documented above;
 			// a deployed webhook is silently losing its signing key otherwise.
-			log.Printf("Warning: webhook %s secret cleared via API; HMAC signing is now disabled", webhookID)
+			log.Printf("Warning: webhook %q secret cleared via API; HMAC signing is now disabled", webhookID)
 		}
 		wh.Secret = *req.Secret
 	}
