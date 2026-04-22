@@ -18,7 +18,7 @@ import (
 // deliverWebhook sends a webhook payload via HTTP POST with retry logic.
 func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload WebhookPayload, attempt int) error {
 	m.log.Printf("Delivering webhook: webhook_id=%s payload_id=%s attempt=%d url=%s",
-		webhook.ID, payload.ID, attempt, webhook.URL)
+		webhook.ID, payload.ID, attempt, redactURL(webhook.URL))
 
 	// Serialize payload to JSON
 	jsonData, err := json.Marshal(payload)
