@@ -3,18 +3,10 @@ package whatsapp
 import (
 	"context"
 	"fmt"
-	"os"
 	"sync"
 	"time"
-	"whatsapp-mcp/paths"
-	"whatsapp-mcp/storage/messaging"
 
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	"go.mau.fi/whatsmeow/store/sqlstore"
-	"go.mau.fi/whatsmeow/types"
-	waLog "go.mau.fi/whatsmeow/util/log"
-	"google.golang.org/protobuf/proto"
+	"whatsapp-mcp/storage/messaging"
 )
 
 // WebhookManager defines the interface for webhook emission.
@@ -22,155 +14,117 @@ type WebhookManager interface {
 	EmitMessageEvent(msg messaging.MessageWithNames) error
 }
 
-// Client wraps the WhatsApp client with additional functionality.
+// Client is the thin domain orchestrator. It consumes a WhatsAppClient
+// (adapter) plus storage / webhook / media config / logger, dispatches
+// translated domain Events to per-category handlers, persists to msgRepo,
+// emits webhook events, and drives media auto-download.
+//
+// Per D-09/D-10, the whatsmeow dependency lives exclusively in
+// whatsapp/adapter/whatsmeow/. This struct's `wa` field is the domain
+// WhatsAppClient interface — not a *whatsmeow.Client.
 type Client struct {
-	wa               *whatsmeow.Client
-	msgRepo          messaging.Repository
-	webhookManager   WebhookManager // optional webhook manager
-	mediaConfig      MediaConfig
-	log              waLog.Logger
-	logFile          *os.File
+	wa             WhatsAppClient
+	msgRepo        messaging.Repository
+	webhookManager WebhookManager // optional webhook manager
+	mediaConfig    MediaConfig
+	log            Logger
+
+	ctx    context.Context    // client lifecycle context
+	cancel context.CancelFunc // cancel function to stop all goroutines
+
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
 	historySyncMux   sync.Mutex           // protects the map
-	ctx              context.Context      // client lifecycle context
-	cancel           context.CancelFunc   // cancel function to stop all goroutines
 }
 
-// fileLogger wraps a logger to write to both stdout and a file.
-type fileLogger struct {
-	base waLog.Logger
-	file *os.File
-}
-
-// Errorf logs an error message to both stdout and file.
-func (l *fileLogger) Errorf(msg string, args ...any) {
-	l.base.Errorf(msg, args...)
-	fmt.Fprintf(l.file, "[ERROR] "+msg+"\n", args...)
-}
-
-// Warnf logs a warning message to both stdout and file.
-func (l *fileLogger) Warnf(msg string, args ...any) {
-	l.base.Warnf(msg, args...)
-	fmt.Fprintf(l.file, "[WARN] "+msg+"\n", args...)
-}
-
-// Infof logs an info message to both stdout and file.
-func (l *fileLogger) Infof(msg string, args ...any) {
-	l.base.Infof(msg, args...)
-	fmt.Fprintf(l.file, "[INFO] "+msg+"\n", args...)
-}
-
-// Debugf logs a debug message to both stdout and file.
-func (l *fileLogger) Debugf(msg string, args ...any) {
-	l.base.Debugf(msg, args...)
-	fmt.Fprintf(l.file, "[DEBUG] "+msg+"\n", args...)
-}
-
-// Sub creates a sub-logger for a specific module.
-func (l *fileLogger) Sub(module string) waLog.Logger {
-	return &fileLogger{
-		base: l.base.Sub(module),
-		file: l.file,
+// NewClient constructs the domain orchestrator from an already-built adapter
+// (typically whatsmeowadapter.New) and supporting deps.
+//
+// Per D-10, callers construct the adapter first and pass it here:
+//
+//	adapter, err := whatsmeowadapter.New(whatsmeowadapter.Config{...})
+//	client, err := whatsapp.NewClient(adapter, msgRepo, webhookManager, mediaConfig, adapter.Logger())
+func NewClient(
+	wa WhatsAppClient,
+	msgRepo messaging.Repository,
+	webhookManager WebhookManager,
+	mediaConfig MediaConfig,
+	logger Logger,
+) (*Client, error) {
+	if wa == nil {
+		return nil, fmt.Errorf("whatsapp.NewClient: wa is nil")
 	}
-}
-
-// NewClient creates a new WhatsApp client with the given configuration.
-func NewClient(msgRepo messaging.Repository, webhookManager WebhookManager, logLevel string) (*Client, error) {
-	// validate log level, default to INFO if invalid
-	validLevels := map[string]bool{
-		"DEBUG": true,
-		"INFO":  true,
-		"WARN":  true,
-		"ERROR": true,
-	}
-	if !validLevels[logLevel] {
-		logLevel = "INFO"
+	if logger == nil {
+		return nil, fmt.Errorf("whatsapp.NewClient: logger is nil")
 	}
 
-	// create log file in data directory
-	logFile, err := os.OpenFile(paths.WhatsAppLogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open log file: %w", err)
-	}
-
-	// create base logger for stdout
-	baseLogger := waLog.Stdout("whatsapp", logLevel, true)
-
-	// Wrap with file logger
-	logger := &fileLogger{
-		base: baseLogger,
-		file: logFile,
-	}
-
-	logger.Infof("Initializing WhatsApp client with log level: %s (logging to %s)", logLevel, paths.WhatsAppLogPath)
-
-	// Load media configuration
-	mediaConfig := LoadMediaConfig()
 	logger.Infof("Media auto-download: enabled=%v, max_size=%d MB, types=%v",
 		mediaConfig.AutoDownloadEnabled,
 		mediaConfig.AutoDownloadMaxSize/(1024*1024),
 		getEnabledTypes(mediaConfig.AutoDownloadTypes))
 
-	ctx := context.Background()
-
-	container, err := sqlstore.New(ctx, "sqlite", "file:"+paths.WhatsAppAuthDBPath+"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", logger)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create sqlstore: %w", err)
-	}
-
-	deviceStore, err := container.GetFirstDevice(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get  device: %w", err)
-	}
-
-	waClient := whatsmeow.NewClient(deviceStore, logger)
-
-	// create client lifecycle context
 	clientCtx, cancel := context.WithCancel(context.Background())
 
-	client := &Client{
-		wa:               waClient,
+	c := &Client{
+		wa:               wa,
 		msgRepo:          msgRepo,
 		webhookManager:   webhookManager,
 		mediaConfig:      mediaConfig,
 		log:              logger,
-		logFile:          logFile,
-		historySyncChans: make(map[string]chan bool),
 		ctx:              clientCtx,
 		cancel:           cancel,
+		historySyncChans: make(map[string]chan bool),
 	}
 
-	waClient.AddEventHandler(client.eventHandler)
+	wa.SetEventHandler(c.dispatch)
+	return c, nil
+}
 
-	return client, nil
+// dispatch is invoked for each translated domain Event from the adapter.
+// It type-switches on the sealed Event union and routes to per-category
+// handlers. Replaces the old eventHandler(evt any) that switched on
+// whatsmeow event types.
+func (c *Client) dispatch(evt Event) {
+	switch v := evt.(type) {
+	case IncomingMessage:
+		c.handleMessage(v)
+	case HistorySyncBatch:
+		c.handleHistorySync(v)
+	case ContactUpdate:
+		c.handleContact(v)
+	case PushNameUpdate:
+		c.handlePushName(v)
+	case GroupInfoChange:
+		c.handleGroupInfo(v)
+	case Connected:
+		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
+	case Disconnected:
+		c.log.Warnf("Disconnected from WhatsApp")
+	case QRCode:
+		// QR codes are handled externally via GetQRChannel
+	case PairSuccess:
+		c.log.Infof("Successfully paired device")
+	}
 }
 
 // IsLoggedIn reports whether the client is logged in.
-func (c *Client) IsLoggedIn() bool {
-	return c.wa.Store.ID != nil
-}
+func (c *Client) IsLoggedIn() bool { return c.wa.IsLoggedIn() }
 
 // Connect establishes a connection to WhatsApp.
-func (c *Client) Connect() error {
-	return c.wa.Connect()
-}
+func (c *Client) Connect() error { return c.wa.Connect() }
 
-// Disconnect closes the WhatsApp connection and cleans up resources.
+// Disconnect cancels the client lifecycle context and disconnects the adapter.
+// The adapter owns log file ownership now; closing it happens there.
 func (c *Client) Disconnect() {
-	// cancel context to stop all running goroutines
 	if c.cancel != nil {
 		c.cancel()
 	}
 	c.wa.Disconnect()
-	if c.logFile != nil {
-		if err := c.logFile.Close(); err != nil {
-			c.log.Errorf("failed to close log file: %v", err)
-		}
-	}
 }
 
 // GetQRChannel returns a channel for receiving QR codes for authentication.
-func (c *Client) GetQRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelItem, error) {
+// On success it also kicks off the connection in a background goroutine, so
+// callers just iterate the channel until pairing completes.
+func (c *Client) GetQRChannel(ctx context.Context) (<-chan QRItem, error) {
 	if c.IsLoggedIn() {
 		return nil, fmt.Errorf("already logged in")
 	}
@@ -181,8 +135,7 @@ func (c *Client) GetQRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelIt
 	}
 
 	go func() {
-		err := c.Connect()
-		if err != nil {
+		if err := c.Connect(); err != nil {
 			c.log.Errorf("failed to connect: %v", err)
 		}
 	}()
@@ -190,32 +143,29 @@ func (c *Client) GetQRChannel(ctx context.Context) (<-chan whatsmeow.QRChannelIt
 	return qrChan, nil
 }
 
-// SendTextMessage sends a text message to a chat.
+// SendTextMessage sends a text message to a chat and persists it locally.
 func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text string) error {
-	targetJID, err := types.ParseJID(chatJID)
+	target, err := ParseJID(chatJID)
 	if err != nil {
 		return err
 	}
 
-	resp, err := c.wa.SendMessage(ctx, targetJID, &waE2E.Message{
-		Conversation: proto.String(text),
-	})
-
+	res, err := c.wa.SendText(ctx, target, text)
 	if err != nil {
 		return err
 	}
 
 	if err := c.msgRepo.SaveMessage(ctx, messaging.Message{
-		ID:          resp.ID,
+		ID:          res.ID,
 		ChatJID:     chatJID,
-		SenderJID:   resp.Sender.String(),
+		SenderJID:   res.Sender.String(),
 		Text:        text,
-		Timestamp:   resp.Timestamp,
+		Timestamp:   res.Timestamp,
 		IsFromMe:    true,
 		MessageType: "text",
 	}); err != nil {
 		// Don't return the error — the send succeeded; local persistence is best-effort here.
-		c.log.Warnf("Failed to persist sent message %s: %v", resp.ID, err)
+		c.log.Warnf("Failed to persist sent message %s: %v", res.ID, err)
 	}
 
 	return nil
@@ -223,88 +173,76 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 
 // RequestHistorySync requests additional message history from WhatsApp.
 // If waitForSync is true, it blocks until the sync completes and returns the new messages.
+//
+// The caller coordination (historySyncChans) stays on the domain side — it's
+// request/event matching, not whatsmeow API surface (per 03-CONTEXT Specifics).
 func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count int, waitForSync bool) ([]messaging.MessageWithNames, error) {
-	// parse the chatJID string to types.JID
-	parsedJID, err := types.ParseJID(chatJID)
+	parsed, err := ParseJID(chatJID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid chat JID: %w", err)
 	}
 
-	normalizedJID := c.normalizeJID(parsedJID)
+	normalized := c.normalizeJID(ctx, parsed).String()
 
-	oldestMessage, err := c.msgRepo.GetOldestMessage(c.ctx, normalizedJID)
+	oldestMessage, err := c.msgRepo.GetOldestMessage(c.ctx, normalized)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get oldest message: %w", err)
 	}
-
 	if oldestMessage == nil {
 		return nil, fmt.Errorf("no messages in database for this chat. Please wait for initial history sync")
 	}
 
-	lastKnownMessageInfo := &types.MessageInfo{
-		MessageSource: types.MessageSource{
-			Chat:     parsedJID,
-			IsFromMe: oldestMessage.IsFromMe,
-		},
+	last := LastKnownMessage{
 		ID:        oldestMessage.ID,
+		ChatJID:   parsed,
+		IsFromMe:  oldestMessage.IsFromMe,
 		Timestamp: oldestMessage.Timestamp,
 	}
 
-	reqMsg := c.wa.BuildHistorySyncRequest(lastKnownMessageInfo, count)
-
 	if waitForSync {
 		oldestTimestamp := oldestMessage.Timestamp
-
 		syncChan := make(chan bool, 1)
 
 		c.historySyncMux.Lock()
-		c.historySyncChans[normalizedJID] = syncChan
+		c.historySyncChans[normalized] = syncChan
 		c.historySyncMux.Unlock()
 
-		_, err = c.wa.SendMessage(ctx, c.wa.Store.ID.ToNonAD(), reqMsg, whatsmeow.SendRequestExtra{Peer: true})
-		if err != nil {
-			// clean up the channel on error
+		if err := c.wa.RequestHistorySync(ctx, last, count); err != nil {
 			c.historySyncMux.Lock()
-			delete(c.historySyncChans, normalizedJID)
+			delete(c.historySyncChans, normalized)
 			c.historySyncMux.Unlock()
 			return nil, fmt.Errorf("failed to send history sync request: %w", err)
 		}
 
-		c.log.Infof("Sent ON_DEMAND history sync request for chat %s (count: %d)", normalizedJID, count)
+		c.log.Infof("Sent ON_DEMAND history sync request for chat %s (count: %d)", normalized, count)
 
-		// wait for signal with timeout (30 seconds)
 		select {
 		case <-syncChan:
-			c.log.Debugf("History sync completed for chat %s", normalizedJID)
+			c.log.Debugf("History sync completed for chat %s", normalized)
 		case <-time.After(30 * time.Second):
-			// clean up on timeout
 			c.historySyncMux.Lock()
-			delete(c.historySyncChans, normalizedJID)
+			delete(c.historySyncChans, normalized)
 			c.historySyncMux.Unlock()
 			return nil, fmt.Errorf("timeout waiting for history sync. Try using wait_for_sync=false for async mode")
 		}
 
-		// retrieve newly loaded messages from database
-		messages, err := c.msgRepo.GetChatMessagesOlderThan(c.ctx, normalizedJID, oldestTimestamp, count)
+		messages, err := c.msgRepo.GetChatMessagesOlderThan(c.ctx, normalized, oldestTimestamp, count)
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve newly loaded messages: %w", err)
 		}
-
-		c.log.Infof("Retrieved %d newly loaded messages for chat %s", len(messages), normalizedJID)
+		c.log.Infof("Retrieved %d newly loaded messages for chat %s", len(messages), normalized)
 		return messages, nil
-	} else {
-		// asynchronous mode - send request and return immediately
-		_, err = c.wa.SendMessage(ctx, c.wa.Store.ID.ToNonAD(), reqMsg, whatsmeow.SendRequestExtra{Peer: true})
-		if err != nil {
-			return nil, fmt.Errorf("failed to send history sync request: %w", err)
-		}
-
-		c.log.Infof("Sent ON_DEMAND history sync request for chat %s (count: %d, async mode)", normalizedJID, count)
-		return []messaging.MessageWithNames{}, nil
 	}
+
+	// asynchronous mode
+	if err := c.wa.RequestHistorySync(ctx, last, count); err != nil {
+		return nil, fmt.Errorf("failed to send history sync request: %w", err)
+	}
+	c.log.Infof("Sent ON_DEMAND history sync request for chat %s (count: %d, async mode)", normalized, count)
+	return []messaging.MessageWithNames{}, nil
 }
 
-// MyInfo contains the user's own WhatsApp profile information
+// MyInfo contains the user's own WhatsApp profile information.
 type MyInfo struct {
 	JID          string // User's WhatsApp JID
 	PushName     string // User's display name (from store)
@@ -314,16 +252,19 @@ type MyInfo struct {
 	BusinessName string // Verified business name (if applicable)
 }
 
-// GetMyInfo retrieves the current user's WhatsApp profile information
+// GetMyInfo retrieves the current user's WhatsApp profile information,
+// composing adapter calls: OwnJID + UserInfo + OwnPushName + LookupContact + ProfilePicture.
 func (c *Client) GetMyInfo(ctx context.Context) (*MyInfo, error) {
 	if !c.IsLoggedIn() {
 		return nil, fmt.Errorf("not logged in")
 	}
 
-	myJID := c.wa.Store.ID.ToNonAD()
+	myJID, err := c.wa.OwnJID(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get own JID: %w", err)
+	}
 
-	// Get basic user info (status, picture ID, verified business name)
-	userInfoMap, err := c.wa.GetUserInfo(ctx, []types.JID{myJID})
+	userInfoMap, err := c.wa.UserInfo(ctx, []JID{myJID})
 	if err != nil {
 		return nil, fmt.Errorf("failed to get user info: %w", err)
 	}
@@ -333,27 +274,19 @@ func (c *Client) GetMyInfo(ctx context.Context) (*MyInfo, error) {
 		return nil, fmt.Errorf("user info not found for own JID")
 	}
 
-	// Get push name from store
-	pushName := c.wa.Store.PushName
+	pushName := c.wa.OwnPushName()
 
-	// Get contact info for business name (if available)
 	var businessName string
-	if c.wa.Store.Contacts != nil {
-		contactInfo, err := c.wa.Store.Contacts.GetContact(ctx, myJID)
-		if err == nil && contactInfo.Found {
-			businessName = contactInfo.BusinessName
-		}
+	if contact, ok := c.wa.LookupContact(ctx, myJID); ok {
+		businessName = contact.BusinessName
 	}
 
-	// Try to get profile picture URL
 	var pictureURL string
-	picInfo, err := c.wa.GetProfilePictureInfo(ctx, myJID, &whatsmeow.GetProfilePictureParams{
-		Preview: false,
-	})
-	if err == nil && picInfo != nil {
-		pictureURL = picInfo.URL
+	pic, err := c.wa.ProfilePicture(ctx, myJID, false)
+	if err == nil {
+		pictureURL = pic.URL
 	}
-	// Ignore ErrProfilePictureNotSet and ErrProfilePictureUnauthorized - just leave URL empty
+	// Ignore errors (ErrProfilePictureNotSet / ErrProfilePictureUnauthorized) — just leave URL empty.
 
 	return &MyInfo{
 		JID:          myJID.String(),

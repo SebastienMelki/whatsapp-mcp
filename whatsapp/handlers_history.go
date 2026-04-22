@@ -6,138 +6,17 @@ import (
 	"sync"
 	"time"
 
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waE2E"
-	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
-	"go.mau.fi/whatsmeow/proto/waWeb"
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
-
 	"whatsapp-mcp/storage/messaging"
 )
 
-// parseHistoryMessage parses a WebMessageInfo from history sync into messageData.
-// It returns nil if the message cannot be parsed.
-func (c *Client) parseHistoryMessage(chatJID types.JID, msg *waWeb.WebMessageInfo, pushNameMap map[string]string) *messageData {
-	// try ParseWebMessage first
-	parsedMsg, parseErr := c.wa.ParseWebMessage(chatJID, msg)
-	if parseErr == nil {
-		// successfully parsed - use the parsed info
-		info := parsedMsg.Info
-
-		// get push name from parsed message or pushNameMap
-		pushName := info.PushName
-		if pushName == "" {
-			pushName = pushNameMap[info.Sender.String()]
-		}
-
-		text := extractText(msg.GetMessage())
-		if text == "" {
-			message := msg.GetMessage()
-			// skip nil messages (can happen with deleted or corrupted messages, idk TODO: check)
-			if message == nil {
-				c.log.Debugf("Skipping nil message in history")
-				return nil
-			}
-			if message.GetImageMessage() != nil {
-				text = "[Image]"
-			} else if message.GetVideoMessage() != nil {
-				text = "[Video]"
-			} else if message.GetAudioMessage() != nil {
-				text = "[Audio]"
-			} else if message.GetDocumentMessage() != nil {
-				text = "[Document]"
-			} else if message.GetStickerMessage() != nil {
-				text = "[Sticker]"
-			} else if message.GetContactMessage() != nil || message.GetContactsArrayMessage() != nil {
-				text = "[Contact]"
-			} else if message.GetLocationMessage() != nil || message.GetLiveLocationMessage() != nil {
-				text = "[Location]"
-			} else if message.GetReactionMessage() != nil || message.GetEncReactionMessage() != nil {
-				text = "[Reaction]"
-			} else if message.GetProtocolMessage() != nil {
-				text = "[Protocol]"
-			} else {
-				c.log.Warnf("unknown message type in history: %v", message)
-				text = "[Unknown message type]"
-			}
-		}
-
-		return &messageData{
-			MessageID:   info.ID,
-			ChatJID:     chatJID,
-			SenderJID:   info.Sender,
-			Text:        text,
-			Timestamp:   info.Timestamp,
-			IsFromMe:    info.IsFromMe,
-			MessageType: c.getMessageType(msg.GetMessage()),
-			PushName:    pushName,
-			IsGroup:     chatJID.Server == "g.us",
-		}
-	}
-
-	// fallback to manual parsing
-	key := msg.GetKey()
-	if key == nil {
-		return nil
-	}
-
-	messageID := key.GetID()
-	fromMe := key.GetFromMe()
-	timestamp := time.Unix(int64(msg.GetMessageTimestamp()), 0)
-
-	// determine sender JID
-	var senderJID types.JID
-	if fromMe {
-		senderJID = *c.wa.Store.ID
-	} else if key.GetParticipant() != "" {
-		var err error
-		senderJID, err = types.ParseJID(key.GetParticipant())
-		if err != nil {
-			c.log.Debugf("Failed to parse participant JID: %v", err)
-			return nil
-		}
+// handleHistorySync processes a translated HistorySyncBatch. Each message in
+// batch.Conversations carries its own Media *MediaRef attached by the adapter
+// (Pitfall 3 — no shared messageByID map crosses the domain boundary).
+func (c *Client) handleHistorySync(batch HistorySyncBatch) {
+	if batch.IsOnDemand {
+		c.log.Infof("Received ON_DEMAND history sync: %d conversations", len(batch.Conversations))
 	} else {
-		// DM
-		var err error
-		senderJID, err = types.ParseJID(key.GetRemoteJID())
-		if err != nil {
-			c.log.Debugf("Failed to parse remote JID: %v", err)
-			return nil
-		}
-	}
-
-	// get push name from WebMessageInfo or from pushNameMap
-	pushName := msg.GetPushName()
-	if pushName == "" {
-		pushName = pushNameMap[senderJID.String()]
-	}
-
-	text := extractText(msg.GetMessage())
-	if text == "" {
-		text = "[Media or unknown]"
-	}
-
-	return &messageData{
-		MessageID:   messageID,
-		ChatJID:     chatJID,
-		SenderJID:   senderJID,
-		Text:        text,
-		Timestamp:   timestamp,
-		IsFromMe:    fromMe,
-		MessageType: c.getMessageType(msg.GetMessage()),
-		PushName:    pushName,
-		IsGroup:     chatJID.Server == "g.us",
-	}
-}
-
-func (c *Client) handleHistorySync(evt *events.HistorySync) {
-	// check if this is an ON_DEMAND sync
-	isOnDemand := evt.Data.GetSyncType() == waHistorySync.HistorySync_ON_DEMAND
-	if isOnDemand {
-		c.log.Infof("Received ON_DEMAND history sync: %d conversations", len(evt.Data.GetConversations()))
-	} else {
-		c.log.Infof("Starting history sync: %d conversations to process", len(evt.Data.GetConversations()))
+		c.log.Infof("Starting history sync: %d conversations to process", len(batch.Conversations))
 	}
 
 	// use c.ctx throughout history sync — it's a background operation that must
@@ -151,17 +30,12 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 	}
 	existingCount := len(pushNameMap)
 
-	// add new push names from this HistorySync event
+	// merge push names from this batch into the map and collect new ones for saving
 	newPushNames := make(map[string]string)
-	for _, pushname := range evt.Data.GetPushnames() {
-		if pushname.GetPushname() != "" && pushname.GetPushname() != "-" {
-			jid := pushname.GetID()
-			pushNameMap[jid] = pushname.GetPushname()
-			newPushNames[jid] = pushname.GetPushname()
-		}
+	for jid, name := range batch.PushNames {
+		pushNameMap[jid] = name
+		newPushNames[jid] = name
 	}
-
-	// save new push names to database
 	if len(newPushNames) > 0 {
 		if err := c.msgRepo.SavePushNames(ctx, newPushNames); err != nil {
 			c.log.Errorf("Failed to save push names to database: %v", err)
@@ -174,72 +48,45 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 
 	var allMessages []messaging.Message
 	var allMediaMetadata []messaging.MediaMetadata
+	// refByMessageID lets the auto-download pool recover a MediaRef per message without
+	// re-walking the whole batch (kept domain-local — no whatsmeow types).
+	refByMessageID := make(map[string]MediaRef)
 	chatMap := make(map[string]*messaging.Chat)    // track chats by canonical JID
 	additionalPushNames := make(map[string]string) // collect push names from messages
 
-	for idx, conv := range evt.Data.GetConversations() {
-		chatJID, err := types.ParseJID(conv.GetID())
-		if err != nil {
-			c.log.Errorf("Failed to parse JID: %v", err)
-			continue
-		}
-
+	for idx, conv := range batch.Conversations {
 		c.log.Infof("Processing chat [%d/%d]: %s (%d messages)",
-			idx+1, len(evt.Data.GetConversations()),
-			chatJID.String(), len(conv.GetMessages()))
+			idx+1, len(batch.Conversations),
+			conv.ChatJID.String(), len(conv.Messages))
 
-		for _, histMsg := range conv.GetMessages() {
-			msg := histMsg.GetMessage()
-			if msg == nil {
-				continue
-			}
-
-			// skip internal protocol messages (encryption key distribution)
-			if msg.GetMessage().GetSenderKeyDistributionMessage() != nil {
-				continue
-			}
-
-			// parse message using helper function
-			msgData := c.parseHistoryMessage(chatJID, msg, pushNameMap)
-			if msgData == nil {
-				c.log.Debugf("Failed to parse message, skipping")
-				continue
-			}
-
+		for _, m := range conv.Messages {
 			// skip saving poll-related messages
-			if msgData.MessageType == "poll" {
+			if m.MessageType == "poll" {
 				continue
 			}
 
-			// extract media metadata from history message (if exists)
-			actualMessage := msg.GetMessage()
-			if actualMessage != nil {
-				mediaType := getMediaTypeFromMessage(actualMessage)
-				if mediaType != "" && mediaType != "vcard" && mediaType != "contact_array" {
-					mediaMetadata := c.extractMediaMetadata(actualMessage, msgData.MessageID, true)
-					if mediaMetadata != nil {
-						allMediaMetadata = append(allMediaMetadata, *mediaMetadata)
-					}
+			// extract media metadata from domain MediaRef (if present)
+			if m.Media != nil {
+				meta := c.mediaMetadataFromRef(*m.Media, true)
+				if meta != nil {
+					allMediaMetadata = append(allMediaMetadata, *meta)
+					refByMessageID[m.ID] = *m.Media
 				}
 			}
 
 			// normalize JIDs to canonical format
-			normalizedChatJID := c.normalizeJID(msgData.ChatJID)
-			normalizedSenderJID := c.normalizeJID(msgData.SenderJID)
+			normalizedChatJID := c.normalizeJID(ctx, m.ChatJID).String()
+			normalizedSenderJID := c.normalizeJID(ctx, m.SenderJID).String()
 
-			// collect push name for later saving. Prefer the first
-			// authoritative per-message PushName we see for a given sender;
-			// only fall back to the contact-store lookup when PushName is
-			// empty. This avoids a last-write-wins overwrite where a weaker
-			// contact-store fallback from a later iteration would clobber an
-			// authoritative PushName from an earlier message of the same
-			// sender in the same history batch.
-			if !msgData.IsFromMe {
-				jid := msgData.SenderJID.String()
+			// collect push name for later saving. Prefer the first authoritative
+			// per-message PushName we see for a given sender; only fall back to
+			// the contact-store lookup when PushName is empty.
+			if !m.IsFromMe {
+				jid := m.SenderJID.String()
 				if _, already := additionalPushNames[jid]; !already {
-					if msgData.PushName != "" {
-						additionalPushNames[jid] = msgData.PushName
-					} else if sn := c.getSenderPushName(ctx, msgData.SenderJID, msgData.PushName, msgData.IsGroup, msgData.IsFromMe); sn != "" {
+					if m.PushName != "" {
+						additionalPushNames[jid] = m.PushName
+					} else if sn := c.getSenderPushName(ctx, m.SenderJID, m.PushName, m.IsGroup, m.IsFromMe); sn != "" {
 						additionalPushNames[jid] = sn
 					}
 				}
@@ -249,32 +96,29 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 			if normalizedChatJID != "" {
 				existingChat, exists := chatMap[normalizedChatJID]
 				if exists {
-					// update last message time if newer
-					if msgData.Timestamp.After(existingChat.LastMessageTime) {
-						existingChat.LastMessageTime = msgData.Timestamp
+					if m.Timestamp.After(existingChat.LastMessageTime) {
+						existingChat.LastMessageTime = m.Timestamp
 					}
 				} else {
-					// create new chat entry (will be saved in batch later)
-					chatPushName, chatContactName := c.getChatInfo(ctx, msgData.ChatJID, msgData.IsGroup, msgData.PushName)
+					chatPushName, chatContactName := c.getChatInfo(ctx, m.ChatJID, m.IsGroup, m.PushName)
 					chatMap[normalizedChatJID] = &messaging.Chat{
 						JID:             normalizedChatJID,
 						PushName:        chatPushName,
 						ContactName:     chatContactName,
-						LastMessageTime: msgData.Timestamp,
-						IsGroup:         msgData.IsGroup,
+						LastMessageTime: m.Timestamp,
+						IsGroup:         m.IsGroup,
 					}
 				}
 			}
 
-			// add message to batch
 			allMessages = append(allMessages, messaging.Message{
-				ID:          msgData.MessageID,
+				ID:          m.ID,
 				ChatJID:     normalizedChatJID,
 				SenderJID:   normalizedSenderJID,
-				Text:        msgData.Text,
-				Timestamp:   msgData.Timestamp,
-				IsFromMe:    msgData.IsFromMe,
-				MessageType: msgData.MessageType,
+				Text:        m.Text,
+				Timestamp:   m.Timestamp,
+				IsFromMe:    m.IsFromMe,
+				MessageType: m.MessageType,
 			})
 		}
 	}
@@ -312,7 +156,6 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				c.log.Warnf("Failed to save media metadata for %s: %v", mediaMetadata.MessageID, err)
 			} else {
 				savedCount++
-				// collect media that needs auto-download
 				if mediaMetadata.DownloadStatus == "pending" {
 					pendingDownloads = append(pendingDownloads, mediaMetadata)
 				}
@@ -321,7 +164,6 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 
 		c.log.Infof("Saved %d/%d media metadata records", savedCount, len(allMediaMetadata))
 
-		// trigger async downloads for pending media (if enabled)
 		if len(pendingDownloads) > 0 {
 			if c.mediaConfig.AutoDownloadFromHistory {
 				c.log.Infof("Triggering downloads for %d media files from history sync", len(pendingDownloads))
@@ -331,43 +173,16 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		}
 
 		if len(pendingDownloads) > 0 && c.mediaConfig.AutoDownloadFromHistory {
-			// build message lookup map once (O(M) instead of O(N*M))
-			messageByID := make(map[string]*waE2E.Message)
-			for _, conv := range evt.Data.GetConversations() {
-				for _, histMsg := range conv.GetMessages() {
-					msg := histMsg.GetMessage()
-					if msg == nil {
-						continue
-					}
-					key := msg.GetKey()
-					if key == nil {
-						continue
-					}
-					id := key.GetID()
-					if id == "" {
-						continue
-					}
-					actualMessage := msg.GetMessage()
-					if actualMessage == nil {
-						continue
-					}
-					messageByID[id] = actualMessage
-				}
-			}
-
-			// Build a production downloader closure that captures the existing
-			// message-lookup + status-update + error-classification logic.
-			// All logging (including whatsmeow-interface-typed c.log calls) stays HERE,
-			// at the call site, so the pool helper itself remains whatsmeow-free
-			// (CLAUDE.md §WhatsApp library isolation).
+			// Build a production downloader closure that uses the domain MediaRef
+			// map. All logging stays at the call site per CLAUDE.md
+			// §WhatsApp library isolation; the pool helper itself is pure.
 			downloader := func(ctx context.Context, meta *messaging.MediaMetadata) error {
-				actualMessage, ok := messageByID[meta.MessageID]
-				if !ok || actualMessage == nil {
-					c.log.Warnf("Could not find message %s for download", meta.MessageID)
+				ref, ok := refByMessageID[meta.MessageID]
+				if !ok {
+					c.log.Warnf("Could not find media ref for %s", meta.MessageID)
 					return nil
 				}
 
-				// check if context was cancelled before starting download
 				select {
 				case <-ctx.Done():
 					c.log.Debugf("Context cancelled before downloading %s", meta.MessageID)
@@ -378,11 +193,10 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				downloadCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 				defer cancel()
 
-				filePath, err := c.downloadMediaWithRetry(downloadCtx, actualMessage, meta)
+				filePath, err := c.downloadMediaWithRetry(downloadCtx, ref, meta)
 				if err != nil {
 					c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
-					if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
-						errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
+					if errors.Is(err, ErrMediaExpired) {
 						if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "expired", nil, err); dbErr != nil {
 							c.log.Warnf("Failed to update download status for %s: %v", meta.MessageID, dbErr)
 						}
@@ -400,8 +214,6 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				return nil
 			}
 
-			// Convert []messaging.MediaMetadata to []*messaging.MediaMetadata once so the
-			// downloader closure can take a pointer (avoids per-iteration struct copy).
 			items := make([]*messaging.MediaMetadata, len(pendingDownloads))
 			for i := range pendingDownloads {
 				items[i] = &pendingDownloads[i]
@@ -422,21 +234,17 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 	}
 
 	// signal waiting synchronous requests for ON_DEMAND syncs
-	if isOnDemand {
+	if batch.IsOnDemand {
 		c.historySyncMux.Lock()
-		for _, conv := range evt.Data.GetConversations() {
-			chatJID, err := types.ParseJID(conv.GetID())
-			if err != nil {
-				continue
-			}
-			normalizedJID := c.normalizeJID(chatJID)
-			if syncChan, exists := c.historySyncChans[normalizedJID]; exists {
+		for _, conv := range batch.Conversations {
+			normalized := c.normalizeJID(ctx, conv.ChatJID).String()
+			if syncChan, exists := c.historySyncChans[normalized]; exists {
 				select {
 				case syncChan <- true:
-					c.log.Debugf("Signaled completion for chat %s", normalizedJID)
+					c.log.Debugf("Signaled completion for chat %s", normalized)
 				default:
 				}
-				delete(c.historySyncChans, normalizedJID)
+				delete(c.historySyncChans, normalized)
 			}
 		}
 		c.historySyncMux.Unlock()
@@ -452,8 +260,8 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 // responsibility (via the `download` closure or post-call at the call site).
 //
 // D-17: this helper bounds concurrency to `workers` via a `chan struct{}`
-// semaphore. Task 2's TestHistoryDownloadPool_RespectsPoolSize validates the
-// bound under `-race`.
+// semaphore. TestHistoryDownloadPool_RespectsPoolSize validates the bound
+// under `-race`.
 func downloadWithPool(
 	ctx context.Context,
 	items []*messaging.MediaMetadata,
@@ -475,7 +283,6 @@ func downloadWithPool(
 	sem := make(chan struct{}, workers) // D-17: bound concurrency
 
 	for _, meta := range items {
-		// Respect context cancellation between dispatches.
 		select {
 		case <-ctx.Done():
 			wg.Wait()
@@ -484,7 +291,7 @@ func downloadWithPool(
 		}
 
 		wg.Add(1)
-		sem <- struct{}{} // Blocks when `workers` downloads are already in flight.
+		sem <- struct{}{}
 		go func(m *messaging.MediaMetadata) {
 			defer wg.Done()
 			defer func() { <-sem }()

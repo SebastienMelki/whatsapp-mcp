@@ -1,13 +1,14 @@
 // Package whatsapp defines the domain-shaped WhatsApp boundary.
-// Non-adapter packages depend on WhatsAppClient — never on go.mau.fi/whatsmeow types directly.
-// The whatsmeow-backed implementation lives in whatsapp/adapter/whatsmeow/.
+// Non-adapter packages depend on WhatsAppClient — never on the underlying
+// whatsmeow library types directly. The whatsmeow-backed implementation
+// lives in whatsapp/adapter/whatsmeow/.
 package whatsapp
 
 import "context"
 
 // WhatsAppClient is the domain boundary for WhatsApp operations.
 // The whatsmeow-backed adapter in whatsapp/adapter/whatsmeow/ is the only
-// implementation that may import go.mau.fi/whatsmeow; all other callers
+// implementation that may import the whatsmeow library; all other callers
 // depend on this interface.
 type WhatsAppClient interface {
 	// --- Lifecycle ---

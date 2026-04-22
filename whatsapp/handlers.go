@@ -4,70 +4,43 @@ import (
 	"context"
 	"time"
 
-	"go.mau.fi/whatsmeow/types"
-	"go.mau.fi/whatsmeow/types/events"
-
 	"whatsapp-mcp/storage/messaging"
 )
 
-// eventHandler processes all WhatsApp events from the client.
-func (c *Client) eventHandler(evt any) {
-	switch v := evt.(type) {
-	case *events.Message:
-		c.handleMessage(v)
-	case *events.HistorySync:
-		c.handleHistorySync(v)
-	case *events.Contact:
-		c.handleContact(v)
-	case *events.PushName:
-		c.handlePushName(v)
-	case *events.Connected:
-		c.log.Infof("Connected to WhatsApp (JID: %s)", c.wa.Store.ID)
-	case *events.Disconnected:
-		c.log.Warnf("Disconnected from WhatsApp")
-	case *events.QR:
-		// QR codes are handled externally via GetQRChannel
-	case *events.PairSuccess:
-		c.log.Infof("Successfully paired device")
-	case *events.GroupInfo:
-		c.handleGroupInfo(v)
-	}
-}
-
-// normalizeJID converts any JID to canonical string format.
-// For user JIDs, it prefers phone number format over LID to prevent duplicates.
-// Groups, broadcasts, and newsletters are returned as-is.
-func (c *Client) normalizeJID(jid types.JID) string {
+// normalizeJID converts a domain JID to canonical form:
+//   - LID JIDs are resolved to their PN counterpart via the adapter
+//     (falling through unchanged when the resolver fails).
+//   - Other server types (g.us, broadcast, newsletter) are returned as-is.
+//   - User JIDs have their device suffix stripped via WithoutDevice.
+func (c *Client) normalizeJID(ctx context.Context, jid JID) JID {
 	if jid.IsEmpty() {
-		return ""
+		return jid
 	}
 
 	// groups, broadcasts, and newsletters don't have PN/LID variations
-	if jid.Server == "g.us" || jid.Server == "broadcast" || jid.Server == "newsletter" {
-		return jid.String()
+	switch jid.Server() {
+	case "g.us", "broadcast", "newsletter":
+		return jid
 	}
 
-	// for LID JIDs (@lid), try to convert to phone number (PN) format
-	// this prevents duplicate contacts for the same person
-	if jid.Server == "lid" {
-		ctx := context.Background()
-		pnJID, err := c.wa.Store.LIDs.GetPNForLID(ctx, jid)
-		if err == nil && !pnJID.IsEmpty() {
-			// successfully converted LID to PN, use PN instead
-			jid = pnJID
+	// LID → PN conversion
+	if jid.IsLID() {
+		pn, err := c.wa.ResolveLIDtoPN(ctx, jid)
+		if err == nil && !pn.IsEmpty() {
+			jid = pn
 		}
-		// if conversion fails, fall through to use LID
+		// fall through to use LID on error
 	}
 
-	// normalize to non-AD format (removes companion device suffix)
-	return jid.ToNonAD().String()
+	return jid.WithoutDevice()
 }
 
 // messageData holds parsed message information for processing.
+// Kept to minimize diff size in processMessageData; all fields are domain-typed.
 type messageData struct {
 	MessageID   string
-	ChatJID     types.JID
-	SenderJID   types.JID
+	ChatJID     JID
+	SenderJID   JID
 	Text        string
 	Timestamp   time.Time
 	IsFromMe    bool
@@ -77,18 +50,17 @@ type messageData struct {
 }
 
 // getGroupInfoCached fetches group info with database caching to avoid excessive API calls.
-func (c *Client) getGroupInfoCached(ctx context.Context, groupJID types.JID) (string, error) {
+func (c *Client) getGroupInfoCached(ctx context.Context, groupJID JID) (string, error) {
 	// try to load from database first
-	chatJID := c.normalizeJID(groupJID)
+	chatJID := c.normalizeJID(ctx, groupJID).String()
 	existingChat, err := c.msgRepo.GetChatByJID(ctx, chatJID)
 	if err == nil && existingChat != nil && existingChat.PushName != "" {
-		// use cached name
 		c.log.Debugf("Using cached group name for %s: %s", groupJID, existingChat.PushName)
 		return existingChat.PushName, nil
 	}
 
-	// fetch from API if not cached or empty
-	groupInfo, err := c.wa.GetGroupInfo(ctx, groupJID)
+	// fetch from API
+	groupInfo, err := c.wa.GroupInfo(ctx, groupJID)
 	if err != nil {
 		return "", err
 	}
@@ -97,8 +69,9 @@ func (c *Client) getGroupInfoCached(ctx context.Context, groupJID types.JID) (st
 }
 
 // getSenderPushName returns the sender's display name.
-// It tries PushName from the message first, then falls back to the contact store for groups.
-func (c *Client) getSenderPushName(ctx context.Context, senderJID types.JID, messagePushName string, isGroup bool, isFromMe bool) string {
+// It tries PushName from the message first, then falls back to the adapter's
+// contact lookup for groups.
+func (c *Client) getSenderPushName(ctx context.Context, senderJID JID, messagePushName string, isGroup bool, isFromMe bool) string {
 	if isFromMe {
 		return ""
 	}
@@ -107,17 +80,15 @@ func (c *Client) getSenderPushName(ctx context.Context, senderJID types.JID, mes
 		return messagePushName
 	}
 
-	// for group messages, try contact store as fallback
-	if isGroup && c.wa.Store.Contacts != nil {
-		contactInfo, err := c.wa.Store.Contacts.GetContact(ctx, senderJID)
-		if err == nil && contactInfo.Found {
+	if isGroup {
+		if info, ok := c.wa.LookupContact(ctx, senderJID); ok {
 			// priority: PushName > FullName > BusinessName
-			if contactInfo.PushName != "" {
-				return contactInfo.PushName
-			} else if contactInfo.FullName != "" {
-				return contactInfo.FullName
-			} else if contactInfo.BusinessName != "" {
-				return contactInfo.BusinessName
+			if info.PushName != "" {
+				return info.PushName
+			} else if info.FullName != "" {
+				return info.FullName
+			} else if info.BusinessName != "" {
+				return info.BusinessName
 			}
 		}
 	}
@@ -127,9 +98,8 @@ func (c *Client) getSenderPushName(ctx context.Context, senderJID types.JID, mes
 
 // getChatInfo returns display names for a chat.
 // For groups it returns the group name. For DMs it returns both push name and contact name.
-func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup bool, messagePushName string) (pushName string, contactName string) {
+func (c *Client) getChatInfo(ctx context.Context, chatJID JID, isGroup bool, messagePushName string) (pushName string, contactName string) {
 	if isGroup {
-		// for groups, fetch group name (with caching)
 		groupName, err := c.getGroupInfoCached(ctx, chatJID)
 		if err != nil {
 			c.log.Debugf("Failed to get group info for %s: %v", chatJID, err)
@@ -138,22 +108,17 @@ func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup boo
 		return groupName, ""
 	}
 
-	// for DMs, get contact name from contact store
-	if c.wa.Store.Contacts != nil {
-		contactInfo, err := c.wa.Store.Contacts.GetContact(ctx, chatJID)
-		if err == nil && contactInfo.Found {
-			// priority: FullName (saved contact) > FirstName > BusinessName
-			if contactInfo.FullName != "" {
-				contactName = contactInfo.FullName
-			} else if contactInfo.FirstName != "" {
-				contactName = contactInfo.FirstName
-			} else if contactInfo.BusinessName != "" {
-				contactName = contactInfo.BusinessName
-			}
+	if info, ok := c.wa.LookupContact(ctx, chatJID); ok {
+		// priority: FullName (saved contact) > FirstName > BusinessName
+		if info.FullName != "" {
+			contactName = info.FullName
+		} else if info.FirstName != "" {
+			contactName = info.FirstName
+		} else if info.BusinessName != "" {
+			contactName = info.BusinessName
 		}
 	}
 
-	// for DMs, push name comes from the message (if not from me)
 	if messagePushName != "" {
 		pushName = messagePushName
 	}
@@ -163,14 +128,11 @@ func (c *Client) getChatInfo(ctx context.Context, chatJID types.JID, isGroup boo
 
 // processMessageData saves a message and its associated chat to the database.
 func (c *Client) processMessageData(ctx context.Context, data messageData) error {
-	// normalize JIDs to canonical format
-	chatJID := c.normalizeJID(data.ChatJID)
-	senderJID := c.normalizeJID(data.SenderJID)
+	chatJID := c.normalizeJID(ctx, data.ChatJID).String()
+	senderJID := c.normalizeJID(ctx, data.SenderJID).String()
 
-	// get chat info (group name or DM contact/push names)
 	chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName)
 
-	// save/update chat BEFORE message (for foreign key constraint)
 	chat := messaging.Chat{
 		JID:             chatJID,
 		PushName:        chatPushName,
@@ -184,7 +146,6 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 		return err
 	}
 
-	// save message
 	msg := messaging.Message{
 		ID:          data.MessageID,
 		ChatJID:     chatJID,
@@ -201,7 +162,6 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 		return err
 	}
 
-	// get and save sender push name
 	senderPushName := c.getSenderPushName(ctx, data.SenderJID, data.PushName, data.IsGroup, data.IsFromMe)
 	if senderPushName != "" {
 		pushNames := map[string]string{data.SenderJID.String(): senderPushName}

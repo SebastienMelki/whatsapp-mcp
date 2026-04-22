@@ -1,20 +1,16 @@
 package whatsapp
 
-import (
-	"go.mau.fi/whatsmeow/types/events"
-)
-
 // handleContact processes contact info updates from app state sync.
-func (c *Client) handleContact(evt *events.Contact) {
+func (c *Client) handleContact(upd ContactUpdate) {
 	c.log.Debugf("Contact info updated: %s (FullName: %s, FirstName: %s)",
-		evt.JID, evt.Action.GetFullName(), evt.Action.GetFirstName())
-	// contact info is automatically stored by whatsmeow in the contact store
-	// no additional action needed - getChatInfo() will retrieve it
+		upd.JID, upd.FullName, upd.FirstName)
+	// contact info is stored in the adapter's contact cache — no additional
+	// action needed here; getChatInfo() will retrieve it via LookupContact.
 }
 
 // handlePushName processes push name updates from WhatsApp.
-func (c *Client) handlePushName(evt *events.PushName) {
-	c.log.Debugf("Push name updated: %s -> %s", evt.JID, evt.NewPushName)
-	// push name is automatically stored by whatsmeow in the contact store
-	// no additional action needed - getChatInfo() will retrieve it
+func (c *Client) handlePushName(upd PushNameUpdate) {
+	c.log.Debugf("Push name updated: %s -> %s", upd.JID, upd.NewPushName)
+	// push name is stored in the adapter's contact cache — no additional
+	// action needed here; getChatInfo() will retrieve it via LookupContact.
 }

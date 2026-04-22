@@ -14,6 +14,25 @@ const (
 	MediaSticker
 )
 
+// String returns a lowercase label for the media type, matching the strings
+// used elsewhere in the domain (e.g. MediaConfig.AutoDownloadTypes keys).
+func (m MediaType) String() string {
+	switch m {
+	case MediaImage:
+		return "image"
+	case MediaVideo:
+		return "video"
+	case MediaAudio:
+		return "audio"
+	case MediaDocument:
+		return "document"
+	case MediaSticker:
+		return "sticker"
+	default:
+		return "unknown"
+	}
+}
+
 // Contact is the domain-shaped contact record returned by LookupContact.
 type Contact struct {
 	Found        bool

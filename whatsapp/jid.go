@@ -1,5 +1,6 @@
 // Package whatsapp defines the domain-shaped WhatsApp boundary.
-// Non-adapter packages depend on WhatsAppClient — never on go.mau.fi/whatsmeow types directly.
+// Non-adapter packages depend on WhatsAppClient — never on the whatsmeow
+// library types directly.
 package whatsapp
 
 import (
@@ -49,6 +50,24 @@ func (j JID) IsGroup() bool {
 		return false
 	}
 	return j.raw[at+1:] == "g.us"
+}
+
+// IsLID reports whether the server segment is "lid".
+func (j JID) IsLID() bool {
+	at := strings.LastIndex(j.raw, "@")
+	if at < 0 {
+		return false
+	}
+	return j.raw[at+1:] == "lid"
+}
+
+// Server returns the portion of the JID after "@", or "" if no separator.
+func (j JID) Server() string {
+	at := strings.LastIndex(j.raw, "@")
+	if at < 0 {
+		return ""
+	}
+	return j.raw[at+1:]
 }
 
 // WithoutDevice strips the ".agent:device" segment from the user part,

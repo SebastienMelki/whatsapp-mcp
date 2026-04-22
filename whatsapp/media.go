@@ -13,9 +13,6 @@ import (
 	"unicode"
 
 	"whatsapp-mcp/storage/messaging"
-
-	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
 // shortID returns the first up-to-8 runes of a message ID, used to build
@@ -27,137 +24,68 @@ func shortID(id string) string {
 
 // getInitialDownloadStatus determines the initial download status based on auto-download configuration.
 func (c *Client) getInitialDownloadStatus(mediaType string, fileSize int64, fromHistory bool) string {
-	// check if auto-download is enabled based on source
 	if fromHistory && !c.mediaConfig.AutoDownloadFromHistory {
 		return "skipped"
 	}
-
 	if c.shouldAutoDownload(mediaType, fileSize) {
 		return "pending"
 	}
 	return "skipped"
 }
 
-// extractMediaMetadata extracts metadata from a WhatsApp message and returns media information.
-func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, fromHistory bool) *messaging.MediaMetadata {
-	if msg == nil {
+// mediaMetadataFromRef converts a domain MediaRef + media config into a
+// storage-layer MediaMetadata. Derives DownloadStatus from shouldAutoDownload,
+// generates a display filename, and leaves file-system paths empty (populated
+// post-download by downloadMediaFromBytes).
+//
+// Replaces the old extractMediaMetadata(*waE2E.Message, ...) — the whatsmeow-
+// typed protobuf walk now lives in the adapter's extractMediaRef.
+func (c *Client) mediaMetadataFromRef(ref MediaRef, fromHistory bool) *messaging.MediaMetadata {
+	if ref.MessageID == "" {
 		return nil
 	}
 
-	// sticker message
-	if sticker := msg.GetStickerMessage(); sticker != nil {
-		fileName := fmt.Sprintf("sticker_%s.webp", shortID(messageID))
-		fileSize := int64(sticker.GetFileLength())
+	mediaTypeStr := ref.MediaType.String()
+	fileName := generateFileName(ref, mediaTypeStr)
 
-		return &messaging.MediaMetadata{
-			MessageID:      messageID,
-			FileName:       fileName,
-			FileSize:       fileSize,
-			MimeType:       sticker.GetMimetype(),
-			Width:          intPtr(int(sticker.GetWidth())),
-			Height:         intPtr(int(sticker.GetHeight())),
-			MediaKey:       sticker.GetMediaKey(),
-			DirectPath:     sticker.GetDirectPath(),
-			FileSHA256:     sticker.GetFileSHA256(),
-			FileEncSHA256:  sticker.GetFileEncSHA256(),
-			DownloadStatus: c.getInitialDownloadStatus("sticker", fileSize, fromHistory),
-		}
+	return &messaging.MediaMetadata{
+		MessageID:      ref.MessageID,
+		FileName:       fileName,
+		FileSize:       ref.FileLength,
+		MimeType:       ref.MimeType,
+		MediaKey:       ref.MediaKey,
+		DirectPath:     ref.DirectPath,
+		FileSHA256:     ref.FileSHA256,
+		FileEncSHA256:  ref.FileEncSHA256,
+		DownloadStatus: c.getInitialDownloadStatus(mediaTypeStr, ref.FileLength, fromHistory),
 	}
+}
 
-	// image message
-	if img := msg.GetImageMessage(); img != nil {
-		// * images don't have filename field, generate from message ID
-		fileName := fmt.Sprintf("image_%s.jpg", shortID(messageID))
-		fileSize := int64(img.GetFileLength())
-
-		return &messaging.MediaMetadata{
-			MessageID:      messageID,
-			FileName:       fileName,
-			FileSize:       fileSize,
-			MimeType:       img.GetMimetype(),
-			Width:          intPtr(int(img.GetWidth())),
-			Height:         intPtr(int(img.GetHeight())),
-			MediaKey:       img.GetMediaKey(),
-			DirectPath:     img.GetDirectPath(),
-			FileSHA256:     img.GetFileSHA256(),
-			FileEncSHA256:  img.GetFileEncSHA256(),
-			DownloadStatus: c.getInitialDownloadStatus("image", fileSize, fromHistory),
+// generateFileName produces a display filename for a MediaRef. The adapter
+// strips the whatsmeow-specific filename fields during translation, so the
+// domain derives something sensible from the media type + message ID + MIME.
+func generateFileName(ref MediaRef, mediaTypeStr string) string {
+	switch ref.MediaType {
+	case MediaImage:
+		return fmt.Sprintf("image_%s.jpg", shortID(ref.MessageID))
+	case MediaVideo:
+		return fmt.Sprintf("video_%s.mp4", shortID(ref.MessageID))
+	case MediaAudio:
+		return fmt.Sprintf("%s_audio.ogg", shortID(ref.MessageID))
+	case MediaSticker:
+		return fmt.Sprintf("sticker_%s.webp", shortID(ref.MessageID))
+	case MediaDocument:
+		name := fmt.Sprintf("document_%s", shortID(ref.MessageID))
+		if ext := mimeToExtension(ref.MimeType); ext != "" {
+			name += ext
 		}
+		return name
+	default:
+		if ext := mimeToExtension(ref.MimeType); ext != "" {
+			return fmt.Sprintf("%s_%s%s", mediaTypeStr, shortID(ref.MessageID), ext)
+		}
+		return fmt.Sprintf("%s_%s", mediaTypeStr, shortID(ref.MessageID))
 	}
-
-	// video message
-	if vid := msg.GetVideoMessage(); vid != nil {
-		// * videos don't have filename field, generate from message ID
-		fileName := fmt.Sprintf("video_%s.mp4", shortID(messageID))
-		fileSize := int64(vid.GetFileLength())
-
-		return &messaging.MediaMetadata{
-			MessageID:      messageID,
-			FileName:       fileName,
-			FileSize:       fileSize,
-			MimeType:       vid.GetMimetype(),
-			Width:          intPtr(int(vid.GetWidth())),
-			Height:         intPtr(int(vid.GetHeight())),
-			Duration:       intPtr(int(vid.GetSeconds())),
-			MediaKey:       vid.GetMediaKey(),
-			DirectPath:     vid.GetDirectPath(),
-			FileSHA256:     vid.GetFileSHA256(),
-			FileEncSHA256:  vid.GetFileEncSHA256(),
-			DownloadStatus: c.getInitialDownloadStatus("video", fileSize, fromHistory),
-		}
-	}
-
-	// audio message
-	if aud := msg.GetAudioMessage(); aud != nil {
-		fileName := "audio.ogg"
-		mediaType := "audio"
-		if aud.GetPTT() {
-			fileName = "voice_note.ogg"
-			mediaType = "ptt"
-		}
-		fileName = fmt.Sprintf("%s_%s", shortID(messageID), fileName)
-		fileSize := int64(aud.GetFileLength())
-
-		return &messaging.MediaMetadata{
-			MessageID:      messageID,
-			FileName:       fileName,
-			FileSize:       fileSize,
-			MimeType:       aud.GetMimetype(),
-			Duration:       intPtr(int(aud.GetSeconds())),
-			MediaKey:       aud.GetMediaKey(),
-			DirectPath:     aud.GetDirectPath(),
-			FileSHA256:     aud.GetFileSHA256(),
-			FileEncSHA256:  aud.GetFileEncSHA256(),
-			DownloadStatus: c.getInitialDownloadStatus(mediaType, fileSize, fromHistory),
-		}
-	}
-
-	// document message
-	if doc := msg.GetDocumentMessage(); doc != nil {
-		fileName := doc.GetFileName()
-		if fileName == "" {
-			fileName = fmt.Sprintf("document_%s", shortID(messageID))
-			// try to add extension from MIME type
-			if ext := mimeToExtension(doc.GetMimetype()); ext != "" {
-				fileName += ext
-			}
-		}
-		fileSize := int64(doc.GetFileLength())
-
-		return &messaging.MediaMetadata{
-			MessageID:      messageID,
-			FileName:       fileName,
-			FileSize:       fileSize,
-			MimeType:       doc.GetMimetype(),
-			MediaKey:       doc.GetMediaKey(),
-			DirectPath:     doc.GetDirectPath(),
-			FileSHA256:     doc.GetFileSHA256(),
-			FileEncSHA256:  doc.GetFileEncSHA256(),
-			DownloadStatus: c.getInitialDownloadStatus("document", fileSize, fromHistory),
-		}
-	}
-
-	return nil
 }
 
 // shouldAutoDownload checks whether media should be automatically downloaded based on type and size filters.
@@ -165,100 +93,55 @@ func (c *Client) shouldAutoDownload(mediaType string, fileSize int64) bool {
 	if !c.mediaConfig.AutoDownloadEnabled {
 		return false
 	}
-
-	// check type filter
 	if !c.mediaConfig.AutoDownloadTypes[mediaType] {
 		c.log.Debugf("Media type %s not in auto-download types", mediaType)
 		return false
 	}
-
-	// check size filter (0 = unlimited)
 	if c.mediaConfig.AutoDownloadMaxSize > 0 && fileSize > c.mediaConfig.AutoDownloadMaxSize {
 		c.log.Debugf("Media size %d bytes exceeds max %d bytes", fileSize, c.mediaConfig.AutoDownloadMaxSize)
 		return false
 	}
-
 	return true
 }
 
-// downloadMedia downloads media from WhatsApp and saves it to disk.
-// It returns the relative file path on success.
-func (c *Client) downloadMedia(ctx context.Context, msg *waE2E.Message, meta *messaging.MediaMetadata) (string, error) {
-	if msg == nil || meta == nil {
-		return "", fmt.Errorf("nil message or metadata")
+// downloadMediaFromBytes downloads media bytes via the adapter (c.wa.Download)
+// and writes them to disk. Returns the relative file path on success.
+func (c *Client) downloadMediaFromBytes(ctx context.Context, ref MediaRef, meta *messaging.MediaMetadata) (string, error) {
+	if meta == nil {
+		return "", fmt.Errorf("nil metadata")
 	}
 
-	// get the appropriate downloadable message
-	var downloadable any
-
-	if sticker := msg.GetStickerMessage(); sticker != nil {
-		downloadable = sticker
-	} else if img := msg.GetImageMessage(); img != nil {
-		downloadable = img
-	} else if vid := msg.GetVideoMessage(); vid != nil {
-		downloadable = vid
-	} else if aud := msg.GetAudioMessage(); aud != nil {
-		downloadable = aud
-	} else if doc := msg.GetDocumentMessage(); doc != nil {
-		downloadable = doc
-	} else {
-		return "", fmt.Errorf("unsupported media type")
+	data, err := c.wa.Download(ctx, ref)
+	if err != nil {
+		return "", err
 	}
 
-	// generate unique file path
 	filePath, err := c.generateMediaFilePath(meta)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate file path: %w", err)
 	}
 
-	// create directory if needed
 	dir := filepath.Dir(filePath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	// create file
 	file, err := os.Create(filePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to create file: %w", err)
 	}
 	defer file.Close()
 
-	// download to file using whatsmeow's Download method
-	var data []byte
-	switch d := downloadable.(type) {
-	case *waE2E.ImageMessage:
-		data, err = c.wa.Download(ctx, d)
-	case *waE2E.VideoMessage:
-		data, err = c.wa.Download(ctx, d)
-	case *waE2E.AudioMessage:
-		data, err = c.wa.Download(ctx, d)
-	case *waE2E.DocumentMessage:
-		data, err = c.wa.Download(ctx, d)
-	case *waE2E.StickerMessage:
-		data, err = c.wa.Download(ctx, d)
-	default:
-		return "", fmt.Errorf("unknown downloadable type")
-	}
-
-	if err != nil {
-		os.Remove(filePath)
-		return "", err
-	}
-
-	// write data to file
 	if _, err := file.Write(data); err != nil {
 		os.Remove(filePath)
 		return "", fmt.Errorf("failed to write file: %w", err)
 	}
 
-	// verify download
 	if err := c.verifyDownload(filePath, meta); err != nil {
 		os.Remove(filePath)
 		return "", fmt.Errorf("verification failed: %w", err)
 	}
 
-	// compute relative file path
 	relPath, err := filepath.Rel(c.mediaConfig.StoragePath, filePath)
 	if err != nil {
 		os.Remove(filePath)
@@ -266,15 +149,11 @@ func (c *Client) downloadMedia(ctx context.Context, msg *waE2E.Message, meta *me
 	}
 
 	c.log.Infof("Downloaded media %s to %s (%d bytes)", meta.MessageID, relPath, meta.FileSize)
-
-	// return the relative path - caller will update database
-	// no in-memory modifications to avoid data races
 	return relPath, nil
 }
 
 // generateMediaFilePath creates a unique file path based on media metadata.
 func (c *Client) generateMediaFilePath(meta *messaging.MediaMetadata) (string, error) {
-	// determine subdirectory based on MIME type
 	var subdir string
 	switch {
 	case strings.HasPrefix(meta.MimeType, "image/"):
@@ -287,37 +166,31 @@ func (c *Client) generateMediaFilePath(meta *messaging.MediaMetadata) (string, e
 		subdir = "documents"
 	}
 
-	// safe filename: {message_id}_{timestamp}_{sanitized_filename}
 	timestamp := time.Now().Format("20060102_150405")
 	safeName := sanitizeFilename(meta.FileName)
 	if safeName == "" {
-		// fallback: use extension from MIME type
 		ext := mimeToExtension(meta.MimeType)
 		safeName = fmt.Sprintf("media_%s%s", timestamp, ext)
 	}
 
-	// ensure filename starts with message ID for uniqueness
 	fileName := fmt.Sprintf("%s_%s_%s", shortID(meta.MessageID), timestamp, safeName)
-
 	return filepath.Join(c.mediaConfig.StoragePath, subdir, fileName), nil
 }
 
 // verifyDownload checks file integrity after download.
-// Note: whatsmeow's Download() already validates HMAC, encrypted SHA256, and decrypted SHA256.
-// This function only performs basic sanity checks on the written file.
+// Note: the adapter's Download path (whatsmeow) already validates HMAC, encrypted
+// SHA256, and decrypted SHA256. This function only performs basic sanity checks
+// on the written file.
 func (c *Client) verifyDownload(filePath string, meta *messaging.MediaMetadata) error {
 	stat, err := os.Stat(filePath)
 	if err != nil {
 		return fmt.Errorf("file not accessible: %w", err)
 	}
 
-	// verify file has non-zero size
 	if stat.Size() == 0 {
 		return fmt.Errorf("downloaded file is empty")
 	}
 
-	// log size comparison for debugging (but don't fail on mismatch)
-	// whatsmeow already validated the file, so size differences are just metadata inaccuracies
 	if stat.Size() != meta.FileSize {
 		c.log.Debugf("File size differs from metadata: wrote %d bytes, metadata claimed %d bytes",
 			stat.Size(), meta.FileSize)
@@ -327,24 +200,23 @@ func (c *Client) verifyDownload(filePath string, meta *messaging.MediaMetadata) 
 }
 
 // downloadMediaWithRetry downloads media with retry logic for transient failures.
-// It returns the relative file path on success.
-func (c *Client) downloadMediaWithRetry(ctx context.Context, msg *waE2E.Message, meta *messaging.MediaMetadata) (string, error) {
+// It returns the relative file path on success. ErrMediaExpired is not retried
+// (the domain sentinel is mapped from whatsmeow 404/410 by the adapter — D-12).
+func (c *Client) downloadMediaWithRetry(ctx context.Context, ref MediaRef, meta *messaging.MediaMetadata) (string, error) {
 	maxRetries := 3
 	backoff := time.Second
 	var allErrors []string
 
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		filePath, err := c.downloadMedia(ctx, msg, meta)
+		filePath, err := c.downloadMediaFromBytes(ctx, ref, meta)
 		if err == nil {
 			return filePath, nil
 		}
 
 		allErrors = append(allErrors, fmt.Sprintf("attempt %d: %v", attempt, err))
 
-		// is error retryable?
-		// 404/410 errors indicate expired/deleted media - don't retry
-		if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
-			errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
+		// expired/deleted media — don't retry
+		if errors.Is(err, ErrMediaExpired) {
 			return "", err
 		}
 
@@ -355,18 +227,12 @@ func (c *Client) downloadMediaWithRetry(ctx context.Context, msg *waE2E.Message,
 			case <-ctx.Done():
 				return "", ctx.Err()
 			case <-time.After(backoff):
-				backoff *= 2 // backoff
+				backoff *= 2
 			}
 		}
 	}
 
-	// combine all errors into a single message
 	return "", fmt.Errorf("download failed after %d attempts: %s", maxRetries, strings.Join(allErrors, "; "))
-}
-
-// intPtr returns a pointer to the given integer value.
-func intPtr(i int) *int {
-	return &i
 }
 
 // sanitizeFilename removes unsafe characters from a filename and truncates it to a safe length.
@@ -375,7 +241,6 @@ func sanitizeFilename(name string) string {
 		return ""
 	}
 
-	// remove path separators and other unsafe characters
 	var result []rune
 	for _, r := range name {
 		if r == '/' || r == '\\' || r == ':' || r == '*' || r == '?' || r == '"' || r == '<' || r == '>' || r == '|' {
@@ -387,14 +252,12 @@ func sanitizeFilename(name string) string {
 
 	filename := string(result)
 
-	// truncate filename to 200 runes (Unicode-safe)
 	const maxFilenameLen = 200
 	runes := []rune(filename)
 	if len(runes) > maxFilenameLen {
 		ext := filepath.Ext(filename)
 		extRunes := []rune(ext)
 
-		// if extension is too long, just truncate the whole filename
 		if len(extRunes) >= maxFilenameLen {
 			filename = string(runes[:maxFilenameLen])
 		} else {
@@ -430,7 +293,6 @@ func mimeToExtension(mime string) string {
 		return ext
 	}
 
-	// try to extract extension from MIME type
 	parts := strings.Split(mime, "/")
 	if len(parts) == 2 {
 		return "." + parts[1]
