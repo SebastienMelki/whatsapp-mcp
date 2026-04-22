@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 	"whatsapp-mcp/paths"
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -19,14 +19,13 @@ import (
 
 // WebhookManager defines the interface for webhook emission.
 type WebhookManager interface {
-	EmitMessageEvent(msg storage.MessageWithNames) error
+	EmitMessageEvent(msg messaging.MessageWithNames) error
 }
 
 // Client wraps the WhatsApp client with additional functionality.
 type Client struct {
 	wa               *whatsmeow.Client
-	store            *storage.MessageStore
-	mediaStore       *storage.MediaStore
+	msgRepo          messaging.Repository
 	webhookManager   WebhookManager // optional webhook manager
 	mediaConfig      MediaConfig
 	log              waLog.Logger
@@ -76,7 +75,7 @@ func (l *fileLogger) Sub(module string) waLog.Logger {
 }
 
 // NewClient creates a new WhatsApp client with the given configuration.
-func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, webhookManager WebhookManager, logLevel string) (*Client, error) {
+func NewClient(msgRepo messaging.Repository, webhookManager WebhookManager, logLevel string) (*Client, error) {
 	// validate log level, default to INFO if invalid
 	validLevels := map[string]bool{
 		"DEBUG": true,
@@ -131,8 +130,7 @@ func NewClient(store *storage.MessageStore, mediaStore *storage.MediaStore, webh
 
 	client := &Client{
 		wa:               waClient,
-		store:            store,
-		mediaStore:       mediaStore,
+		msgRepo:          msgRepo,
 		webhookManager:   webhookManager,
 		mediaConfig:      mediaConfig,
 		log:              logger,
@@ -207,7 +205,7 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 		return err
 	}
 
-	c.store.SaveMessage(storage.Message{
+	c.msgRepo.SaveMessage(ctx, messaging.Message{
 		ID:          resp.ID,
 		ChatJID:     chatJID,
 		SenderJID:   resp.Sender.String(),
@@ -222,7 +220,7 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 
 // RequestHistorySync requests additional message history from WhatsApp.
 // If waitForSync is true, it blocks until the sync completes and returns the new messages.
-func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count int, waitForSync bool) ([]storage.MessageWithNames, error) {
+func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count int, waitForSync bool) ([]messaging.MessageWithNames, error) {
 	// parse the chatJID string to types.JID
 	parsedJID, err := types.ParseJID(chatJID)
 	if err != nil {
@@ -231,7 +229,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count i
 
 	normalizedJID := c.normalizeJID(parsedJID)
 
-	oldestMessage, err := c.store.GetOldestMessage(normalizedJID)
+	oldestMessage, err := c.msgRepo.GetOldestMessage(c.ctx, normalizedJID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get oldest message: %w", err)
 	}
@@ -284,7 +282,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count i
 		}
 
 		// retrieve newly loaded messages from database
-		messages, err := c.store.GetChatMessagesOlderThan(normalizedJID, oldestTimestamp, count)
+		messages, err := c.msgRepo.GetChatMessagesOlderThan(c.ctx, normalizedJID, oldestTimestamp, count)
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve newly loaded messages: %w", err)
 		}
@@ -299,7 +297,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count i
 		}
 
 		c.log.Infof("Sent ON_DEMAND history sync request for chat %s (count: %d, async mode)", normalizedJID, count)
-		return []storage.MessageWithNames{}, nil
+		return []messaging.MessageWithNames{}, nil
 	}
 }
 

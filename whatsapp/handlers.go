@@ -13,7 +13,7 @@ import (
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 )
 
 // eventHandler processes all WhatsApp events from the client.
@@ -86,7 +86,7 @@ type messageData struct {
 func (c *Client) getGroupInfoCached(ctx context.Context, groupJID types.JID) (string, error) {
 	// try to load from database first
 	chatJID := c.normalizeJID(groupJID)
-	existingChat, err := c.store.GetChatByJID(chatJID)
+	existingChat, err := c.msgRepo.GetChatByJID(ctx, chatJID)
 	if err == nil && existingChat != nil && existingChat.PushName != "" {
 		// use cached name
 		c.log.Debugf("Using cached group name for %s: %s", groupJID, existingChat.PushName)
@@ -177,7 +177,7 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 	chatPushName, chatContactName := c.getChatInfo(ctx, data.ChatJID, data.IsGroup, data.PushName)
 
 	// save/update chat BEFORE message (for foreign key constraint)
-	chat := storage.Chat{
+	chat := messaging.Chat{
 		JID:             chatJID,
 		PushName:        chatPushName,
 		ContactName:     chatContactName,
@@ -185,13 +185,13 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 		IsGroup:         data.IsGroup,
 	}
 
-	if err := c.store.SaveChat(chat); err != nil {
+	if err := c.msgRepo.SaveChat(ctx, chat); err != nil {
 		c.log.Errorf("Failed to save chat %s: %v", chatJID, err)
 		return err
 	}
 
 	// save message
-	msg := storage.Message{
+	msg := messaging.Message{
 		ID:          data.MessageID,
 		ChatJID:     chatJID,
 		SenderJID:   senderJID,
@@ -201,7 +201,7 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 		MessageType: data.MessageType,
 	}
 
-	if err := c.store.SaveMessage(msg); err != nil {
+	if err := c.msgRepo.SaveMessage(ctx, msg); err != nil {
 		c.log.Errorf("Failed to save message %s in chat %s: %v",
 			data.MessageID, chatJID, err)
 		return err
@@ -211,7 +211,7 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 	senderPushName := c.getSenderPushName(ctx, data.SenderJID, data.PushName, data.IsGroup, data.IsFromMe)
 	if senderPushName != "" {
 		pushNames := map[string]string{data.SenderJID.String(): senderPushName}
-		if err := c.store.SavePushNames(pushNames); err != nil {
+		if err := c.msgRepo.SavePushNames(ctx, pushNames); err != nil {
 			c.log.Debugf("Failed to save push name for %s: %v", data.SenderJID, err)
 		}
 	}
@@ -340,7 +340,7 @@ func (c *Client) parseHistoryMessage(chatJID types.JID, msg *waWeb.WebMessageInf
 // handleMessage processes incoming messages from WhatsApp.
 func (c *Client) handleMessage(evt *events.Message) {
 	info := evt.Info
-	ctx := context.Background()
+	ctx := c.ctx // use client lifecycle ctx — handler is called from whatsmeow's event bus (no ctx arg)
 
 	c.log.Debugf("Received message: %s from %s in %s",
 		info.ID, info.Sender, info.Chat)
@@ -352,7 +352,7 @@ func (c *Client) handleMessage(evt *events.Message) {
 	}
 
 	// extract media metadata (if exists)
-	var mediaMetadata *storage.MediaMetadata
+	var mediaMetadata *messaging.MediaMetadata
 	mediaType := getMediaTypeFromMessage(evt.Message)
 	if mediaType != "" && mediaType != "vcard" && mediaType != "contact_array" {
 		mediaMetadata = c.extractMediaMetadata(evt.Message, info.ID, false)
@@ -408,7 +408,7 @@ func (c *Client) handleMessage(evt *events.Message) {
 	}
 
 	if mediaMetadata != nil {
-		if err := c.mediaStore.SaveMediaMetadata(*mediaMetadata); err != nil {
+		if err := c.msgRepo.SaveMediaMetadata(ctx, *mediaMetadata); err != nil {
 			c.log.Errorf("Failed to save media metadata for %s: %v", info.ID, err)
 		} else {
 			c.log.Debugf("Saved media metadata for %s: type=%s, size=%d, status=%s",
@@ -420,7 +420,8 @@ func (c *Client) handleMessage(evt *events.Message) {
 					mediaType, mediaMetadata.FileSize, info.ID)
 
 				// download asynchronously to avoid blocking message processing
-				go func(meta *storage.MediaMetadata, msgID string) {
+				// use c.ctx so shutdown cancels in-flight downloads (T-02-05-02)
+				go func(meta *messaging.MediaMetadata, msgID string) {
 					downloadCtx, cancel := context.WithTimeout(c.ctx, 60*time.Second)
 					defer cancel()
 
@@ -430,13 +431,13 @@ func (c *Client) handleMessage(evt *events.Message) {
 						// update status based on error type
 						if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 							errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
-							c.mediaStore.UpdateDownloadStatus(msgID, "expired", nil, err)
+							c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "expired", nil, err)
 						} else {
-							c.mediaStore.UpdateDownloadStatus(msgID, "failed", nil, err)
+							c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "failed", nil, err)
 						}
 					} else {
 						// update status with file path on success
-						c.mediaStore.UpdateDownloadStatus(msgID, "downloaded", &filePath, nil)
+						c.msgRepo.UpdateDownloadStatus(c.ctx, msgID, "downloaded", &filePath, nil)
 					}
 				}(mediaMetadata, info.ID)
 			} else {
@@ -463,8 +464,8 @@ func (c *Client) handleMessage(evt *events.Message) {
 			senderPushName, senderContactName = c.getChatInfo(ctx, data.SenderJID, false, data.PushName)
 		}
 
-		msgWithNames := storage.MessageWithNames{
-			Message: storage.Message{
+		msgWithNames := messaging.MessageWithNames{
+			Message: messaging.Message{
 				ID:          data.MessageID,
 				ChatJID:     c.normalizeJID(data.ChatJID),
 				SenderJID:   c.normalizeJID(data.SenderJID),
@@ -492,14 +493,14 @@ func (c *Client) handleGroupInfo(evt *events.GroupInfo) {
 	if evt.Name != nil {
 		groupJID := c.normalizeJID(evt.JID)
 
-		chat := storage.Chat{
+		chat := messaging.Chat{
 			JID:             groupJID,
 			PushName:        evt.Name.Name, // group name goes in PushName
 			LastMessageTime: evt.Timestamp,
 			IsGroup:         true,
 		}
 
-		if err := c.store.SaveChat(chat); err != nil {
+		if err := c.msgRepo.SaveChat(c.ctx, chat); err != nil {
 			c.log.Errorf("Failed to update group name: %v", err)
 			return
 		}
@@ -532,9 +533,11 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		c.log.Infof("Starting history sync: %d conversations to process", len(evt.Data.GetConversations()))
 	}
 
-	ctx := context.Background()
+	// use c.ctx throughout history sync — it's a background operation that must
+	// stop when the client shuts down (T-02-05-02 mitigation)
+	ctx := c.ctx
 
-	pushNameMap, err := c.store.LoadAllPushNames()
+	pushNameMap, err := c.msgRepo.LoadAllPushNames(ctx)
 	if err != nil {
 		c.log.Errorf("Failed to load existing push names: %v", err)
 		pushNameMap = make(map[string]string)
@@ -553,7 +556,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 
 	// save new push names to database
 	if len(newPushNames) > 0 {
-		if err := c.store.SavePushNames(newPushNames); err != nil {
+		if err := c.msgRepo.SavePushNames(ctx, newPushNames); err != nil {
 			c.log.Errorf("Failed to save push names to database: %v", err)
 		} else {
 			c.log.Infof("Saved %d new push names to database (total: %d)", len(newPushNames), len(pushNameMap))
@@ -562,9 +565,9 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		c.log.Infof("No new push names in this HistorySync event (using %d existing from database)", existingCount)
 	}
 
-	var allMessages []storage.Message
-	var allMediaMetadata []storage.MediaMetadata
-	chatMap := make(map[string]*storage.Chat)      // track chats by canonical JID
+	var allMessages []messaging.Message
+	var allMediaMetadata []messaging.MediaMetadata
+	chatMap := make(map[string]*messaging.Chat)      // track chats by canonical JID
 	additionalPushNames := make(map[string]string) // collect push names from messages
 
 	for idx, conv := range evt.Data.GetConversations() {
@@ -639,7 +642,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 				} else {
 					// create new chat entry (will be saved in batch later)
 					chatPushName, chatContactName := c.getChatInfo(ctx, msgData.ChatJID, msgData.IsGroup, msgData.PushName)
-					chatMap[normalizedChatJID] = &storage.Chat{
+					chatMap[normalizedChatJID] = &messaging.Chat{
 						JID:             normalizedChatJID,
 						PushName:        chatPushName,
 						ContactName:     chatContactName,
@@ -650,7 +653,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 			}
 
 			// add message to batch
-			allMessages = append(allMessages, storage.Message{
+			allMessages = append(allMessages, messaging.Message{
 				ID:          msgData.MessageID,
 				ChatJID:     normalizedChatJID,
 				SenderJID:   normalizedSenderJID,
@@ -666,7 +669,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 	if len(chatMap) > 0 {
 		c.log.Infof("Updating %d chat names from history sync", len(chatMap))
 		for _, chat := range chatMap {
-			if err := c.store.SaveChat(*chat); err != nil {
+			if err := c.msgRepo.SaveChat(ctx, *chat); err != nil {
 				c.log.Warnf("Failed to update chat %s: %v", chat.JID, err)
 			}
 		}
@@ -675,7 +678,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 	if len(allMessages) > 0 {
 		c.log.Infof("Saving %d messages from history sync", len(allMessages))
 
-		if err := c.store.SaveBulk(allMessages); err != nil {
+		if err := c.msgRepo.SaveBulk(ctx, allMessages); err != nil {
 			c.log.Errorf("Failed to save bulk messages: %v", err)
 			return
 		}
@@ -688,10 +691,10 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 		c.log.Infof("Saving %d media metadata records from history sync", len(allMediaMetadata))
 
 		savedCount := 0
-		pendingDownloads := []storage.MediaMetadata{}
+		pendingDownloads := []messaging.MediaMetadata{}
 
 		for _, mediaMetadata := range allMediaMetadata {
-			if err := c.mediaStore.SaveMediaMetadata(mediaMetadata); err != nil {
+			if err := c.msgRepo.SaveMediaMetadata(ctx, mediaMetadata); err != nil {
 				c.log.Warnf("Failed to save media metadata for %s: %v", mediaMetadata.MessageID, err)
 			} else {
 				savedCount++
@@ -743,7 +746,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 			// All logging (including whatsmeow-interface-typed c.log calls) stays HERE,
 			// at the call site, so the pool helper itself remains whatsmeow-free
 			// (CLAUDE.md §WhatsApp library isolation).
-			downloader := func(ctx context.Context, meta *storage.MediaMetadata) error {
+			downloader := func(ctx context.Context, meta *messaging.MediaMetadata) error {
 				actualMessage, ok := messageByID[meta.MessageID]
 				if !ok || actualMessage == nil {
 					c.log.Warnf("Could not find message %s for download", meta.MessageID)
@@ -766,20 +769,20 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 					c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
 					if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 						errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
-						c.mediaStore.UpdateDownloadStatus(meta.MessageID, "expired", nil, err)
+						c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "expired", nil, err)
 					} else {
-						c.mediaStore.UpdateDownloadStatus(meta.MessageID, "failed", nil, err)
+						c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "failed", nil, err)
 					}
 					return err
 				}
-				c.mediaStore.UpdateDownloadStatus(meta.MessageID, "downloaded", &filePath, nil)
+				c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "downloaded", &filePath, nil)
 				c.log.Infof("Downloaded history media %s successfully", meta.MessageID)
 				return nil
 			}
 
-			// Convert []storage.MediaMetadata to []*storage.MediaMetadata once so the
+			// Convert []messaging.MediaMetadata to []*messaging.MediaMetadata once so the
 			// downloader closure can take a pointer (avoids per-iteration struct copy).
-			items := make([]*storage.MediaMetadata, len(pendingDownloads))
+			items := make([]*messaging.MediaMetadata, len(pendingDownloads))
 			for i := range pendingDownloads {
 				items[i] = &pendingDownloads[i]
 			}
@@ -791,7 +794,7 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 
 	// save additional push names collected from messages
 	if len(additionalPushNames) > 0 {
-		if err := c.store.SavePushNames(additionalPushNames); err != nil {
+		if err := c.msgRepo.SavePushNames(ctx, additionalPushNames); err != nil {
 			c.log.Errorf("Failed to save additional push names: %v", err)
 		} else {
 			c.log.Infof("Saved %d additional push names from messages", len(additionalPushNames))
@@ -833,9 +836,9 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 // bound under `-race`.
 func downloadWithPool(
 	ctx context.Context,
-	items []*storage.MediaMetadata,
+	items []*messaging.MediaMetadata,
 	workers int,
-	download func(context.Context, *storage.MediaMetadata) error,
+	download func(context.Context, *messaging.MediaMetadata) error,
 ) (succeeded, failed int) {
 	if len(items) == 0 {
 		return 0, 0
@@ -862,7 +865,7 @@ func downloadWithPool(
 
 		wg.Add(1)
 		sem <- struct{}{} // Blocks when `workers` downloads are already in flight.
-		go func(m *storage.MediaMetadata) {
+		go func(m *messaging.MediaMetadata) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			if err := download(ctx, m); err != nil {
