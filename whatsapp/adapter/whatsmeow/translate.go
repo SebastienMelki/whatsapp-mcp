@@ -27,6 +27,18 @@ func (a *Adapter) rawEventHandler(raw any) {
 			a.log.Debugf("skipping sender key distribution message")
 			return
 		}
+		// MSG-12: status broadcasts arrive as *events.Message with
+		// Chat.Server == "broadcast". Translate via the standard path, then
+		// stamp the type + canonical chat JID so the domain side creates a
+		// single status@broadcast chat row instead of one-per-sender.
+		if v.Info.Chat.Server == types.BroadcastServer {
+			msg := a.enrichIncomingMessage(a.translateMessage(v), v)
+			msg.MessageType = "status"
+			msg.ChatJID = wrapJID(types.StatusBroadcastJID)
+			msg.IsGroup = false
+			a.emit(msg)
+			return
+		}
 		// MSG-03: reactions ride on *events.Message but are not "new messages" —
 		// detect first so the standard translateMessage path doesn't treat them
 		// as [Reaction] placeholders (pre-Phase-5 behaviour).
@@ -671,6 +683,24 @@ func (a *Adapter) enrichIncomingMessage(msg whatsapp.IncomingMessage, v *events.
 		// MSG-06: view-once messages must not persist their payload. Replace
 		// whatever extractText produced with the neutral placeholder.
 		msg.Text = "[View Once]"
+	}
+	// MSG-11: surface additional media-type labels. Lottie sticker and
+	// DocumentWithCaption are carried as flags on *events.Message (the
+	// whatsmeow unwrapper clears the outer wrapper before handlers run).
+	// PTV = video with ViewOnce toggle set at the proto level; detect by
+	// unwrapped VideoMessage.ViewOnce so ephemeral / view-once videos
+	// aren't mis-labelled.
+	if v.IsLottieSticker {
+		msg.MessageType = "lottie_sticker"
+	}
+	if v.IsDocumentWithCaption {
+		// Label stays "document"; the caption already rides on msg.Text via
+		// extractText. Explicit set is a no-op for the common case but keeps
+		// behaviour stable if getMessageType ever returns "" for the wrapper.
+		msg.MessageType = "document"
+	}
+	if vm := v.Message.GetVideoMessage(); vm != nil && vm.GetViewOnce() {
+		msg.MessageType = "ptv"
 	}
 	enrichContactLocation(&msg, v.Message)
 	return msg

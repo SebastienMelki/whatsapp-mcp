@@ -103,6 +103,21 @@ func (c *Client) handleMessage(msg IncomingMessage) {
 		return
 	}
 
+	// MSG-12: status broadcasts share a synthetic "status@broadcast" chat.
+	// Upsert the chat row before SaveMessage so the message row's chat_jid
+	// always has a matching chats entry (foreign-key-like invariant used by
+	// downstream joins in dynamic.go).
+	if data.MessageType == "status" && data.ChatJID.String() == "status@broadcast" {
+		if err := c.msgRepo.SaveChat(ctx, messaging.Chat{
+			JID:             "status@broadcast",
+			PushName:        "Status",
+			LastMessageTime: data.Timestamp,
+			IsGroup:         false,
+		}); err != nil {
+			c.log.Errorf("handleMessage: save status@broadcast chat: %v", err)
+		}
+	}
+
 	if err := c.processMessageData(ctx, data); err != nil {
 		return
 	}

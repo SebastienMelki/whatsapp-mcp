@@ -78,6 +78,28 @@ func extractText(msg *waE2E.Message) string {
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		return doc.GetCaption()
 	}
+	// MSG-10: response / prompt text for button/list/template/interactive
+	// messages. Ordered most-specific-first so response bodies (which carry
+	// the user's selected option title) win over prompt bodies when both are
+	// present on the same message.
+	if br := msg.GetButtonsResponseMessage(); br != nil {
+		return br.GetSelectedDisplayText()
+	}
+	if lr := msg.GetListResponseMessage(); lr != nil {
+		return lr.GetTitle()
+	}
+	if ir := msg.GetInteractiveResponseMessage(); ir != nil {
+		return ir.GetBody().GetText()
+	}
+	if tr := msg.GetTemplateButtonReplyMessage(); tr != nil {
+		return tr.GetSelectedDisplayText()
+	}
+	if b := msg.GetButtonsMessage(); b != nil {
+		return b.GetContentText()
+	}
+	if l := msg.GetListMessage(); l != nil {
+		return l.GetDescription()
+	}
 	return ""
 }
 
@@ -103,6 +125,17 @@ func getTypeFromMessage(msg *waE2E.Message, log waLog.Logger) string {
 		return "reaction"
 	case msg.PollCreationMessage != nil, msg.PollCreationMessageV3 != nil, msg.PollUpdateMessage != nil:
 		return "poll"
+	// MSG-10: interactive message types. Checked before the generic media
+	// fallback so getMediaTypeFromMessage can dispatch the correct label.
+	case msg.GetButtonsMessage() != nil,
+		msg.GetButtonsResponseMessage() != nil,
+		msg.GetListMessage() != nil,
+		msg.GetListResponseMessage() != nil,
+		msg.GetTemplateMessage() != nil,
+		msg.GetTemplateButtonReplyMessage() != nil,
+		msg.GetInteractiveMessage() != nil,
+		msg.GetInteractiveResponseMessage() != nil:
+		return getMediaTypeFromMessage(msg)
 	case getMediaTypeFromMessage(msg) != "":
 		return "media"
 	case msg.Conversation != nil, msg.ExtendedTextMessage != nil, msg.ProtocolMessage != nil:
@@ -166,18 +199,26 @@ func getMediaTypeFromMessage(msg *waE2E.Message) string {
 		return "vcard"
 	case msg.ContactsArrayMessage != nil:
 		return "contact_array"
+	case msg.ButtonsMessage != nil:
+		return "buttons"
+	case msg.ButtonsResponseMessage != nil:
+		return "buttons_response"
 	case msg.ListMessage != nil:
 		return "list"
 	case msg.ListResponseMessage != nil:
 		return "list_response"
-	case msg.ButtonsResponseMessage != nil:
-		return "buttons_response"
+	case msg.TemplateMessage != nil:
+		return "template"
+	case msg.TemplateButtonReplyMessage != nil:
+		return "template_reply"
+	case msg.InteractiveMessage != nil:
+		return "interactive"
+	case msg.InteractiveResponseMessage != nil:
+		return "interactive_response"
 	case msg.OrderMessage != nil:
 		return "order"
 	case msg.ProductMessage != nil:
 		return "product"
-	case msg.InteractiveResponseMessage != nil:
-		return "native_flow_response"
 	default:
 		return ""
 	}
