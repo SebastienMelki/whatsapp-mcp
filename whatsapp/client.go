@@ -205,7 +205,7 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 		return err
 	}
 
-	c.msgRepo.SaveMessage(ctx, messaging.Message{
+	if err := c.msgRepo.SaveMessage(ctx, messaging.Message{
 		ID:          resp.ID,
 		ChatJID:     chatJID,
 		SenderJID:   resp.Sender.String(),
@@ -213,7 +213,10 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 		Timestamp:   resp.Timestamp,
 		IsFromMe:    true,
 		MessageType: "text",
-	})
+	}); err != nil {
+		// Don't return the error — the send succeeded; local persistence is best-effort here.
+		c.log.Warnf("Failed to persist sent message %s: %v", resp.ID, err)
+	}
 
 	return nil
 }
