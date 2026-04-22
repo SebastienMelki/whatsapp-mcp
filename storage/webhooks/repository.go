@@ -1,3 +1,6 @@
+// Package webhooks provides the webhooks domain's storage boundary.
+// Upper layers (webhook/ manager and handler) depend on the Repository interface
+// defined here — never on *sql.DB or sqlcgen types directly.
 package webhooks
 
 import (

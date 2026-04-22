@@ -29,7 +29,7 @@ func NewTestDB(t *testing.T) *sql.DB {
 	require.NoError(t, err, "open in-memory sqlite")
 	t.Cleanup(func() { _ = db.Close() })
 
-	require.NoError(t, db.Ping(), "ping in-memory sqlite")
+	require.NoError(t, db.PingContext(t.Context()), "ping in-memory sqlite")
 
 	migrator := storage.NewMigrator(db)
 	require.NoError(t, migrator.Migrate(), "run migrations on in-memory sqlite")
