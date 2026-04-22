@@ -2,7 +2,9 @@ package webhook
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -89,13 +91,6 @@ type CreateWebhookRequest struct {
 	EventTypes []string `json:"event_types"`
 }
 
-// logWebhookSecretCleared logs a warning when a webhook's HMAC secret is cleared via API.
-// No user-controlled data is interpolated into the log message (gosec G706 mitigation):
-// the call site is responsible for emitting the webhook ID separately if needed.
-func logWebhookSecretCleared() {
-	log.Print("Warning: a webhook secret was cleared via API; HMAC signing is now disabled for that webhook")
-}
-
 // validateURL checks if the URL is valid and not targeting private/internal networks (SSRF prevention).
 //
 // Note: this performs a best-effort pre-registration check by resolving the
@@ -170,7 +165,10 @@ func validateEventTypes(eventTypes []string) error {
 	return nil
 }
 
-// WebhookResponse represents a webhook in API responses.
+// WebhookResponse represents a webhook in API responses that must NOT leak
+// the signing secret (GET /api/webhooks, GET /api/webhooks/:id, PUT without
+// rotation). The secret lives only on CreateWebhookResponse and is returned
+// exactly once at creation / rotation time.
 type WebhookResponse struct {
 	ID         string    `json:"id"`
 	URL        string    `json:"url"`
@@ -178,6 +176,32 @@ type WebhookResponse struct {
 	Active     bool      `json:"active"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// CreateWebhookResponse is the response body for POST /api/webhooks and for
+// PUT /api/webhooks/:id with {"rotate_secret": true}. It exposes the Secret
+// field ONCE so the operator can wire up consumer verification; subsequent
+// GETs return the narrower WebhookResponse. Using a separate type (rather
+// than `json:"-"`) makes it impossible to accidentally round-trip a secret
+// through a handler that accepts WebhookResponse.
+type CreateWebhookResponse struct {
+	ID         string    `json:"id"`
+	URL        string    `json:"url"`
+	EventTypes []string  `json:"event_types"`
+	Secret     string    `json:"secret"`
+	Active     bool      `json:"active"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// generateSecret returns a 32-byte random secret hex-encoded to 64 chars.
+// Used at create time and whenever a rotate_secret=true request arrives.
+func generateSecret() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate secret: %w", err)
+	}
+	return hex.EncodeToString(b), nil
 }
 
 // CreateWebhook handles POST /api/webhooks
@@ -212,11 +236,24 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Auto-generate a signing secret if the client did not supply one. The
+	// secret is returned ONCE in CreateWebhookResponse; subsequent GETs never
+	// expose it (T-04-04-03).
+	secret := req.Secret
+	if secret == "" {
+		generated, err := generateSecret()
+		if err != nil {
+			http.Error(w, `{"error":"Failed to generate secret"}`, http.StatusInternalServerError)
+			return
+		}
+		secret = generated
+	}
+
 	// Create webhook registration
 	reg := webhooks.Registration{
 		ID:         uuid.New().String(),
 		URL:        req.URL,
-		Secret:     req.Secret,
+		Secret:     secret,
 		EventTypes: req.EventTypes,
 		Active:     true,
 		CreatedAt:  time.Now(),
@@ -228,11 +265,16 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Return response
-	resp := WebhookResponse{
+	// NEVER log the secret value itself; log only that one was auto-generated.
+	if req.Secret == "" {
+		log.Printf("auto-generated secret for webhook id=%s", reg.ID)
+	}
+
+	resp := CreateWebhookResponse{
 		ID:         reg.ID,
 		URL:        reg.URL,
 		EventTypes: reg.EventTypes,
+		Secret:     reg.Secret,
 		Active:     reg.Active,
 		CreatedAt:  reg.CreatedAt,
 		UpdatedAt:  reg.UpdatedAt,
@@ -333,11 +375,21 @@ func (h *Handler) GetWebhook(w http.ResponseWriter, r *http.Request, webhookID s
 }
 
 // UpdateWebhookRequest represents a webhook update request.
+//
+// Secret lifecycle:
+//   - Omit Secret and omit RotateSecret → signing key unchanged.
+//   - RotateSecret=true → the server generates a new 64-char hex secret and
+//     returns it ONCE in the response (CreateWebhookResponse shape).
+//   - Secret="" without RotateSecret=true → rejected with HTTP 400 to prevent
+//     silent disablement of HMAC signing (threat T-04-04-04).
+//   - Secret=<explicit value> → the explicit value overwrites the stored
+//     secret (kept for migration use cases; the response does NOT echo it).
 type UpdateWebhookRequest struct {
-	URL        *string   `json:"url,omitempty"`
-	Secret     *string   `json:"secret,omitempty"`
-	EventTypes *[]string `json:"event_types,omitempty"`
-	Active     *bool     `json:"active,omitempty"`
+	URL          *string   `json:"url,omitempty"`
+	Secret       *string   `json:"secret,omitempty"`
+	EventTypes   *[]string `json:"event_types,omitempty"`
+	Active       *bool     `json:"active,omitempty"`
+	RotateSecret bool      `json:"rotate_secret,omitempty"`
 }
 
 // UpdateWebhook handles PUT /api/webhooks/{id}
@@ -380,16 +432,27 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 	if req.URL != nil {
 		wh.URL = *req.URL
 	}
-	// Note: Setting secret to empty string intentionally disables HMAC signature verification.
-	// This is allowed for development/testing scenarios where signature validation isn't needed.
-	if req.Secret != nil {
-		if wh.Secret != "" && *req.Secret == "" {
-			// Surface the intentional-but-surprising behavior documented above;
-			// a deployed webhook is silently losing its signing key otherwise.
-			logWebhookSecretCleared()
+
+	// Secret lifecycle (T-04-04-04): reject silent clears; honor explicit
+	// rotation; otherwise apply an explicit non-empty value (migration path).
+	rotated := false
+	switch {
+	case req.RotateSecret:
+		newSecret, err := generateSecret()
+		if err != nil {
+			http.Error(w, `{"error":"Failed to generate secret"}`, http.StatusInternalServerError)
+			return
 		}
+		wh.Secret = newSecret
+		rotated = true
+		log.Printf("rotated secret for webhook id=%s", wh.ID)
+	case req.Secret != nil && *req.Secret == "":
+		errorResponse(w, "to clear or rotate secret, set rotate_secret: true", http.StatusBadRequest)
+		return
+	case req.Secret != nil:
 		wh.Secret = *req.Secret
 	}
+
 	if req.EventTypes != nil {
 		wh.EventTypes = *req.EventTypes
 	}
@@ -411,6 +474,22 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 		return
 	}
 
+	w.Header().Set("Content-Type", "application/json")
+	if rotated {
+		// Rotation is the only path that exposes Secret in the response.
+		resp := CreateWebhookResponse{
+			ID:         updatedWebhook.ID,
+			URL:        updatedWebhook.URL,
+			EventTypes: updatedWebhook.EventTypes,
+			Secret:     updatedWebhook.Secret,
+			Active:     updatedWebhook.Active,
+			CreatedAt:  updatedWebhook.CreatedAt,
+			UpdatedAt:  updatedWebhook.UpdatedAt,
+		}
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
 	resp := WebhookResponse{
 		ID:         updatedWebhook.ID,
 		URL:        updatedWebhook.URL,
@@ -419,8 +498,6 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 		CreatedAt:  updatedWebhook.CreatedAt,
 		UpdatedAt:  updatedWebhook.UpdatedAt,
 	}
-
-	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
