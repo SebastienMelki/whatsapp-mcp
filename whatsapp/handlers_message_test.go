@@ -602,6 +602,141 @@ func TestLocationMessagePersistsCoords(t *testing.T) {
 	require.Equal(t, "CA, USA", got.LocationAddress)
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5 Plan 11 — MSG-10 interactive types, MSG-11 PTV/lottie, MSG-12 status.
+// Adapter-level proto detection is covered in
+// whatsapp/adapter/whatsmeow/parse_test.go; these tests exercise the
+// domain-side persistence path by emitting already-translated
+// IncomingMessage values through the mock client.
+// ---------------------------------------------------------------------------
+
+func TestButtonMessageStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_000, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_BTN_1", chatJID, chatJID, "Are you sure?", ts)
+	msg.MessageType = "buttons"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_BTN_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "buttons", got.MessageType)
+	require.Equal(t, "Are you sure?", got.Text)
+}
+
+func TestListResponseStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_100, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_LISTRESP_1", chatJID, chatJID, "Option A", ts)
+	msg.MessageType = "list_response"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_LISTRESP_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "list_response", got.MessageType)
+	require.Equal(t, "Option A", got.Text)
+}
+
+func TestTemplateMessageStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_200, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_TPL_1", chatJID, chatJID, "Welcome to our service", ts)
+	msg.MessageType = "template"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_TPL_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "template", got.MessageType)
+}
+
+func TestInteractiveResponseStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_300, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_IR_1", chatJID, chatJID, "Flow selection body", ts)
+	msg.MessageType = "interactive_response"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_IR_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "interactive_response", got.MessageType)
+	require.Equal(t, "Flow selection body", got.Text)
+}
+
+func TestLottieStickerStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_400, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_LOTTIE_1", chatJID, chatJID, "[Sticker]", ts)
+	msg.MessageType = "lottie_sticker"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_LOTTIE_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "lottie_sticker", got.MessageType)
+}
+
+func TestPTVStored(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_030_500, 0).UTC()
+	msg := whatsapptest.NewTextMessageEvent("MSG_PTV_1", chatJID, chatJID, "[Video]", ts)
+	msg.MessageType = "ptv"
+	mock.Emit(msg)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_PTV_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "ptv", got.MessageType)
+}
+
+func TestStatusBroadcastCreatesChat(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	ts := time.Unix(1_700_030_600, 0).UTC()
+	msg := whatsapp.IncomingMessage{
+		ID:          "MSG_STATUS_1",
+		Text:        "Posted a status",
+		MessageType: "status",
+		ChatJID:     whatsapp.MustParseJID("status@broadcast"),
+		SenderJID:   whatsapp.MustParseJID("5559999@s.whatsapp.net"),
+		Timestamp:   ts,
+	}
+	mock.Emit(msg)
+
+	chat, err := repo.GetChatByJID(ctx, "status@broadcast")
+	require.NoError(t, err)
+	require.NotNil(t, chat, "status@broadcast chat row must be created")
+	require.Equal(t, "status@broadcast", chat.JID)
+	require.False(t, chat.IsGroup)
+
+	got, err := repo.GetMessageByID(ctx, "MSG_STATUS_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "status", got.MessageType)
+	require.Equal(t, "status@broadcast", got.ChatJID)
+}
+
 func TestLiveLocationMessageType(t *testing.T) {
 	_, mock, repo, _ := newTestBench(t)
 	ctx := context.Background()
