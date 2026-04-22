@@ -769,13 +769,19 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 					c.log.Errorf("Failed to download history media %s: %v", meta.MessageID, err)
 					if errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith404) ||
 						errors.Is(err, whatsmeow.ErrMediaDownloadFailedWith410) {
-						c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "expired", nil, err)
+						if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "expired", nil, err); dbErr != nil {
+							c.log.Warnf("Failed to update download status for %s: %v", meta.MessageID, dbErr)
+						}
 					} else {
-						c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "failed", nil, err)
+						if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "failed", nil, err); dbErr != nil {
+							c.log.Warnf("Failed to update download status for %s: %v", meta.MessageID, dbErr)
+						}
 					}
 					return err
 				}
-				c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "downloaded", &filePath, nil)
+				if dbErr := c.msgRepo.UpdateDownloadStatus(c.ctx, meta.MessageID, "downloaded", &filePath, nil); dbErr != nil {
+					c.log.Warnf("Failed to update download status for %s: %v", meta.MessageID, dbErr)
+				}
 				c.log.Infof("Downloaded history media %s successfully", meta.MessageID)
 				return nil
 			}
