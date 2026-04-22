@@ -26,8 +26,9 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to marshal payload: %w", err))
 	}
 
-	// Create HTTP request
-	req, err := http.NewRequest("POST", webhook.URL, bytes.NewBuffer(jsonData))
+	// Create HTTP request bound to the manager context so Stop() can cancel
+	// in-flight POSTs (D-16) instead of waiting for httpClient.Timeout.
+	req, err := http.NewRequestWithContext(m.ctx, http.MethodPost, webhook.URL, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return m.recordFailure(m.ctx, webhook, payload, attempt, 0, fmt.Errorf("failed to create request: %w", err))
 	}
