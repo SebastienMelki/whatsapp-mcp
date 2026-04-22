@@ -51,6 +51,28 @@ func (a *Adapter) rawEventHandler(raw any) {
 			})
 			return
 		}
+		// MSG-04: poll creation + poll votes. Detect before the edit/standard
+		// message path so polls don't fall through to the translateMessage
+		// fallback (which would emit an IncomingMessage with a "[Poll]"
+		// placeholder). Votes are decrypted adapter-side; index resolution
+		// happens in the domain handler against stored poll_options.
+		if pc := v.Message.GetPollCreationMessage(); pc != nil {
+			a.emit(translatePollCreation(v, pc.GetName(), pc.GetOptions()))
+			return
+		}
+		if pc3 := v.Message.GetPollCreationMessageV3(); pc3 != nil {
+			a.emit(translatePollCreation(v, pc3.GetName(), pc3.GetOptions()))
+			return
+		}
+		if pu := v.Message.GetPollUpdateMessage(); pu != nil {
+			evt, err := a.decryptAndTranslatePollVote(v, pu)
+			if err != nil {
+				a.log.Warnf("decrypt poll vote: %v", err)
+				return
+			}
+			a.emit(evt)
+			return
+		}
 		// MSG-01: edits — whatsmeow unwraps EditedMessage into v.Message and
 		// sets v.IsEdit. The target message id lives on the RawMessage's
 		// ProtocolMessage key.

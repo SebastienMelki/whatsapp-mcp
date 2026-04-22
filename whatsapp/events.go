@@ -326,12 +326,23 @@ type PollCreated struct {
 func (PollCreated) isWhatsAppEvent() {}
 
 // PollVoted is the domain event for a decrypted poll-vote (MSG-04, D-11).
-// SelectedIndices are 0-based indices into the original poll's Options slice.
+//
+// RawHashes is the adapter's decrypted output: each entry is a SHA-256 hash of
+// the option_name the voter selected. It is resolved to SelectedIndices in the
+// domain handler by looking up the matching poll_options rows (populated when
+// the poll-creation message arrived). The hashes are required because the
+// adapter does not hold the messaging repository and therefore cannot resolve
+// hashes → indices itself.
+//
+// SelectedIndices is populated by the domain handler (handlePollVoted) after
+// matching RawHashes against poll_options. 0-based indices into the original
+// poll's Options slice.
 type PollVoted struct {
 	PollMessageID   string
 	ChatJID         JID
 	VoterJID        JID
 	Timestamp       time.Time
+	RawHashes       [][]byte
 	SelectedIndices []int
 }
 

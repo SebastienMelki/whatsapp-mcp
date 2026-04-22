@@ -323,12 +323,21 @@ func (a *Adapter) SetEventHandler(fn func(whatsapp.Event)) {
 // Download is implemented in download.go.
 // rawEventHandler is implemented in translate.go.
 
-// DecryptPollVote is the adapter entry point for poll-vote decryption
-// (MSG-04, D-11). The real decryption (via whatsmeow.Client.DecryptPollVote)
-// lands in plan 05-10 together with the poll handler wave; this stub keeps
-// the compile-time interface contract intact so foundation plans compile.
-// Returning a zero PollVoteResult + nil error matches the mock's
-// not-implemented semantics so downstream handlers can degrade gracefully.
+// DecryptPollVote is the domain-interface entry point for standalone poll-vote
+// decryption (MSG-04, D-11). In practice, live vote decryption runs via the
+// adapter's internal translate_poll.decryptAndTranslatePollVote path — invoked
+// from rawEventHandler when whatsmeow delivers a *events.Message carrying a
+// PollUpdateMessage — so the domain does not call this method for the
+// hot-path. The interface method exists so alternate WhatsAppClient
+// implementations (mocks, future adapters) satisfy the contract, and so the
+// call site is available for future batch/historical decryption if needed.
+//
+// The standalone path requires the original *events.Message (whatsmeow's
+// DecryptPollVote consumes message-specific key material attached to the
+// event envelope), which an IncomingMessage does not carry — the
+// translate-time path is therefore the supported entry point. Returns a
+// zero PollVoteResult + nil error to match the mock's not-implemented
+// semantics so callers can degrade gracefully.
 func (a *Adapter) DecryptPollVote(_ context.Context, _ whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error) {
 	return whatsapp.PollVoteResult{}, nil
 }
