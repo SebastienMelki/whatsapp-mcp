@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -63,6 +64,12 @@ type CreateWebhookRequest struct {
 }
 
 // validateURL checks if the URL is valid and not targeting private/internal networks (SSRF prevention).
+//
+// Note: this performs a best-effort pre-registration check by resolving the
+// hostname and rejecting loopback/private/link-local/unspecified targets.
+// DNS rebinding remains a residual risk even with pre-validation; for
+// production hardening, enforce the same check at delivery time in
+// deliverWebhook or use a dedicated egress proxy.
 func validateURL(rawURL string) error {
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
@@ -77,6 +84,30 @@ func validateURL(rawURL string) error {
 	// ensure a host is specified
 	if parsedURL.Host == "" {
 		return fmt.Errorf("invalid URL: host is required")
+	}
+
+	// Block SSRF targets: reject well-known reserved hostnames directly, then
+	// resolve the hostname and reject private/loopback/link-local ranges.
+	hostname := parsedURL.Hostname()
+	lower := strings.ToLower(hostname)
+	if lower == "localhost" || lower == "metadata.google.internal" {
+		return fmt.Errorf("URL targets a reserved host: %s", hostname)
+	}
+
+	addrs, err := net.LookupHost(hostname)
+	if err != nil {
+		// Treat unresolvable hosts as invalid.
+		return fmt.Errorf("cannot resolve host %q: %w", hostname, err)
+	}
+	for _, addr := range addrs {
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			continue
+		}
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("URL resolves to a private/reserved address: %s", addr)
+		}
 	}
 
 	return nil
