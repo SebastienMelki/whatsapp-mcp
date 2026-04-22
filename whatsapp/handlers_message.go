@@ -254,6 +254,15 @@ func (c *Client) handleMessageEdit(e MessageEdit) {
 		}, e)
 		return
 	}
+	// T-05-24 mitigation: only the original sender may edit the message.
+	// Reject cross-sender edits silently (but log) so an attacker who
+	// fabricates an edit ProtocolMessage against a target id they do not
+	// own cannot mutate someone else's text.
+	if target.SenderJID != senderJID {
+		c.log.Warnf("handleMessageEdit: sender mismatch on %s (target sender=%s, edit sender=%s) — ignoring",
+			e.TargetID, target.SenderJID, senderJID)
+		return
+	}
 	c.applyEdit(ctx, e, target.Text)
 }
 
