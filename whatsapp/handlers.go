@@ -626,15 +626,22 @@ func (c *Client) handleHistorySync(evt *events.HistorySync) {
 			normalizedChatJID := c.normalizeJID(msgData.ChatJID)
 			normalizedSenderJID := c.normalizeJID(msgData.SenderJID)
 
-			// collect push name for later saving
-			if msgData.PushName != "" && !msgData.IsFromMe {
-				additionalPushNames[msgData.SenderJID.String()] = msgData.PushName
-			}
-
-			// get enhanced sender push name (with contact fallback for groups)
-			senderPushName := c.getSenderPushName(ctx, msgData.SenderJID, msgData.PushName, msgData.IsGroup, msgData.IsFromMe)
-			if senderPushName != "" && !msgData.IsFromMe {
-				additionalPushNames[msgData.SenderJID.String()] = senderPushName
+			// collect push name for later saving. Prefer the first
+			// authoritative per-message PushName we see for a given sender;
+			// only fall back to the contact-store lookup when PushName is
+			// empty. This avoids a last-write-wins overwrite where a weaker
+			// contact-store fallback from a later iteration would clobber an
+			// authoritative PushName from an earlier message of the same
+			// sender in the same history batch.
+			if !msgData.IsFromMe {
+				jid := msgData.SenderJID.String()
+				if _, already := additionalPushNames[jid]; !already {
+					if msgData.PushName != "" {
+						additionalPushNames[jid] = msgData.PushName
+					} else if sn := c.getSenderPushName(ctx, msgData.SenderJID, msgData.PushName, msgData.IsGroup, msgData.IsFromMe); sn != "" {
+						additionalPushNames[jid] = sn
+					}
+				}
 			}
 
 			// track chat for batch saving
