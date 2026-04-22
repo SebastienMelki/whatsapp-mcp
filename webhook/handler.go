@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -344,6 +345,11 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 	// Note: Setting secret to empty string intentionally disables HMAC signature verification.
 	// This is allowed for development/testing scenarios where signature validation isn't needed.
 	if req.Secret != nil {
+		if wh.Secret != "" && *req.Secret == "" {
+			// Surface the intentional-but-surprising behavior documented above;
+			// a deployed webhook is silently losing its signing key otherwise.
+			log.Printf("Warning: webhook %s secret cleared via API; HMAC signing is now disabled", webhookID)
+		}
 		wh.Secret = *req.Secret
 	}
 	if req.EventTypes != nil {
