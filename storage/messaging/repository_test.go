@@ -2,7 +2,6 @@ package messaging_test
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"testing"
 	"time"
@@ -10,31 +9,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	_ "modernc.org/sqlite" // register sqlite driver
-
-	"whatsapp-mcp/storage"
 	"whatsapp-mcp/storage/messaging"
+	"whatsapp-mcp/storage/storetest"
 )
 
-// newTestRepo returns a messaging.Repository backed by an in-memory SQLite
-// instance with migrations applied. Per CLAUDE.md §Testing: real in-memory
-// SQLite — never mocked.
-//
-// Divergence note: if this helper grows apart from the webhooks/ equivalent,
-// promote to storage/storetest/ (deferred per CONTEXT.md §Deferred).
+// newTestRepo returns a messaging.Repository backed by storetest.NewTestDB
+// (in-memory SQLite with migrations applied). Per CLAUDE.md §Testing: real
+// in-memory SQLite — never mocked.
 func newTestRepo(t *testing.T) messaging.Repository {
 	t.Helper()
-
-	db, err := sql.Open("sqlite", ":memory:")
-	require.NoError(t, err, "open in-memory sqlite")
-	t.Cleanup(func() { _ = db.Close() })
-
-	require.NoError(t, db.Ping(), "ping in-memory sqlite")
-
-	migrator := storage.NewMigrator(db)
-	require.NoError(t, migrator.Migrate(), "run migrations on in-memory sqlite")
-
-	return messaging.NewRepository(db)
+	return messaging.NewRepository(storetest.NewTestDB(t))
 }
 
 // seedChat inserts a chat required by FK constraints before inserting messages.

@@ -2,38 +2,22 @@ package webhooks_test
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	_ "modernc.org/sqlite"
-
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/storetest"
 	"whatsapp-mcp/storage/webhooks"
 )
 
-// newTestRepo returns a webhooks.Repository backed by an in-memory SQLite
-// instance with migrations applied. Per CLAUDE.md §Testing: real in-memory
-// SQLite — never mocked.
-//
-// Divergence note: see storage/messaging/repository_test.go — if these helpers
-// grow apart, promote to storage/storetest/ (deferred per CONTEXT.md §Deferred).
+// newTestRepo returns a webhooks.Repository backed by storetest.NewTestDB
+// (in-memory SQLite with migrations applied). Per CLAUDE.md §Testing: real
+// in-memory SQLite — never mocked.
 func newTestRepo(t *testing.T) webhooks.Repository {
 	t.Helper()
-
-	db, err := sql.Open("sqlite", ":memory:")
-	require.NoError(t, err, "open in-memory sqlite")
-	t.Cleanup(func() { _ = db.Close() })
-
-	require.NoError(t, db.Ping(), "ping in-memory sqlite")
-
-	migrator := storage.NewMigrator(db)
-	require.NoError(t, migrator.Migrate(), "run migrations on in-memory sqlite")
-
-	return webhooks.NewRepository(db)
+	return webhooks.NewRepository(storetest.NewTestDB(t))
 }
 
 // TestRepository_MigrationsApplyOnEmptyMemoryDB verifies that newTestRepo
