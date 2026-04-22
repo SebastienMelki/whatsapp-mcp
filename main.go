@@ -278,12 +278,16 @@ func main() {
 		log.Printf("HTTP server shutdown error: %v", err)
 	}
 
+	// Disconnect WhatsApp BEFORE stopping the webhook manager so that no new
+	// *events.Message callbacks can call webhookManager.EmitMessageEvent after
+	// deliveryChan is closed. The fast-path ctx.Err() check in EmitMessageEvent
+	// is the primary guard; this ordering is defense in depth.
+	waClient.Disconnect()
+
 	// stop webhook manager
 	webhookManager.Stop()
 	log.Println("Webhook manager stopped")
 
-	// disconnect WhatsApp
-	waClient.Disconnect()
 	log.Println("Shutdown complete")
 
 }

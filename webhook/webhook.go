@@ -134,7 +134,18 @@ func (m *WebhookManager) Stop() {
 }
 
 // EmitMessageEvent emits a message event to all registered webhooks.
+//
+// If the manager is already stopping (m.ctx cancelled), this returns nil
+// without touching m.deliveryChan. Stop() closes that channel after wg.Wait,
+// and a racing whatsmeow event arriving during shutdown would otherwise panic
+// with "send on closed channel". The ctx.Done() case inside the select
+// handles the window between ctx cancellation and channel close.
 func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error {
+	// Fast path: if the manager is stopping, don't touch the channel.
+	if err := m.ctx.Err(); err != nil {
+		return nil
+	}
+
 	regs, err := m.repo.ListWebhooks(m.ctx, true) // active only
 	if err != nil {
 		return err
@@ -159,6 +170,9 @@ func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error 
 		select {
 		case m.deliveryChan <- task:
 			// Enqueued successfully
+		case <-m.ctx.Done():
+			// Manager is shutting down; abandon remaining webhooks.
+			return nil
 		default:
 			// Channel full - log warning but don't block message processing
 			m.log.Printf("Warning: Webhook delivery queue full, dropping event for webhook %s", wh.ID)
