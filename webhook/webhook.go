@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"whatsapp-mcp/config"
 	"whatsapp-mcp/storage/messaging"
 	"whatsapp-mcp/storage/webhooks"
 
@@ -44,22 +45,43 @@ type WebhookManager struct {
 }
 
 // NewWebhookManager creates a new webhook manager.
-func NewWebhookManager(repo webhooks.Repository, config *Config, logger Logger) *WebhookManager {
+//
+// The HTTP client used for delivery is built by newSafeHTTPClient with the
+// production default resolver (nil → net.DefaultResolver.LookupIP). The
+// WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS env flag (default false) disables the
+// SSRF blocklist for local development; when true, a WARN line is emitted
+// at startup. This direct env read is temporary — plan 04-06 moves the
+// flag under config.Config.Webhook.AllowPrivateTargets.
+func NewWebhookManager(repo webhooks.Repository, cfg *Config, logger Logger) *WebhookManager {
+	return newWebhookManagerWithResolver(repo, cfg, logger, configAllowPrivateTargets(logger), nil)
+}
+
+// configAllowPrivateTargets reads WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS from
+// the environment and emits a WARN log line via the supplied Logger if the
+// flag is enabled. Callers that build a WebhookManager through the test seam
+// bypass this helper and pass the flag directly.
+func configAllowPrivateTargets(logger Logger) bool {
+	allowPrivate := config.GetEnvBool("WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS", false)
+	if allowPrivate && logger != nil {
+		// WARN: private/internal targets enabled — intended for local dev only.
+		// Plan 04-07 migrates this to structured slog.
+		logger.Printf("WARN: WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS=true — webhook SSRF blocklist disabled")
+	}
+	return allowPrivate
+}
+
+// newWebhookManagerWithResolver is the test seam used by delivery_ssrf_test.go
+// to inject a stub resolver without mutating package state. Production code
+// reaches this through NewWebhookManager with resolver=nil.
+func newWebhookManagerWithResolver(repo webhooks.Repository, cfg *Config, logger Logger, allowPrivate bool, resolver ipResolver) *WebhookManager {
 	ctx, cancel := context.WithCancel(context.Background())
 
-	httpClient := &http.Client{
-		Timeout: config.DeliveryTimeout,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-		},
-	}
+	httpClient := newSafeHTTPClient(cfg.DeliveryTimeout, allowPrivate, resolver)
 
 	return &WebhookManager{
 		repo:         repo,
-		config:       config,
-		deliveryChan: make(chan *deliveryTask, config.ChannelBufferSize),
+		config:       cfg,
+		deliveryChan: make(chan *deliveryTask, cfg.ChannelBufferSize),
 		httpClient:   httpClient,
 		ctx:          ctx,
 		cancel:       cancel,
