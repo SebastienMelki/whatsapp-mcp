@@ -235,6 +235,13 @@ func (c *Client) handleHistorySync(batch HistorySyncBatch) {
 		}
 	}
 
+	// MSG-13 backstop drain (D-02): history sync is the second trigger for
+	// draining orphan edit/revoke/reaction rows — a mutation received days
+	// before its target message lands gets applied here as soon as the
+	// target shows up in this batch. Cheap: O(pending_mutations) and each
+	// entry is one indexed lookup.
+	c.drainAllApplicablePendingMutations(ctx)
+
 	// signal waiting synchronous requests for ON_DEMAND syncs
 	if batch.IsOnDemand {
 		c.historySyncMux.Lock()

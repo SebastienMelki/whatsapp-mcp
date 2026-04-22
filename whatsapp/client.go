@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"whatsapp-mcp/config"
 	"whatsapp-mcp/storage/messaging"
 )
 
@@ -42,6 +43,12 @@ type Client struct {
 
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
 	historySyncMux   sync.Mutex           // protects the map
+
+	// pendingMutationsTTL is how long an orphan edit/revoke/reaction lingers
+	// in pending_mutations before PurgeStalePendingMutations reaps it.
+	// Configurable via WAMCP_PENDING_MUTATIONS_TTL_HOURS; default 30 days
+	// (MSG-13 / D-02). Set at construction time; never mutated.
+	pendingMutationsTTL time.Duration
 
 	// Connection-lifecycle state surfaced to MCP callers (EVENT-04, EVENT-10).
 	// Maintained by handleConnection; read via ConnectionState(). connMu guards
@@ -83,14 +90,15 @@ func NewClient(
 	clientCtx, cancel := context.WithCancel(context.Background())
 
 	c := &Client{
-		wa:               wa,
-		msgRepo:          msgRepo,
-		webhookManager:   webhookManager,
-		mediaConfig:      mediaConfig,
-		log:              logger,
-		ctx:              clientCtx,
-		cancel:           cancel,
-		historySyncChans: make(map[string]chan bool),
+		wa:                  wa,
+		msgRepo:             msgRepo,
+		webhookManager:      webhookManager,
+		mediaConfig:         mediaConfig,
+		log:                 logger,
+		ctx:                 clientCtx,
+		cancel:              cancel,
+		historySyncChans:    make(map[string]chan bool),
+		pendingMutationsTTL: loadPendingMutationsTTL(),
 	}
 
 	wa.SetEventHandler(c.dispatch)
@@ -139,6 +147,12 @@ func (c *Client) dispatch(evt Event) {
 		c.handleNewsletter(v)
 	case ConnectionEvent:
 		c.handleConnection(v)
+	case MessageEdit:
+		c.handleMessageEdit(v)
+	case MessageRevoke:
+		c.handleMessageRevoke(v)
+	case ReactionEvent:
+		c.handleReaction(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:
@@ -352,6 +366,20 @@ func (c *Client) ConnectionState() (kind string, banCode int, banExpires time.Ti
 	c.connMu.Lock()
 	defer c.connMu.Unlock()
 	return c.lastConnectionState, c.lastConnectionTempBan.Code, c.lastConnectionTempBan.Expires
+}
+
+// loadPendingMutationsTTL returns the TTL for orphan pending_mutations rows.
+// Read from WAMCP_PENDING_MUTATIONS_TTL_HOURS (integer, >0); defaults to
+// 30 days (720h) when unset or invalid (MSG-13 / D-02 default). Kept here
+// — not in config.go — because this is client-wired runtime behaviour and
+// the surrounding fields on Client are also lifecycle-owned.
+func loadPendingMutationsTTL() time.Duration {
+	const defaultTTL = 30 * 24 * time.Hour
+	hours := config.GetEnvInt("WAMCP_PENDING_MUTATIONS_TTL_HOURS", 0)
+	if hours <= 0 {
+		return defaultTTL
+	}
+	return time.Duration(hours) * time.Hour
 }
 
 // getEnabledTypes returns a list of enabled media types for logging.

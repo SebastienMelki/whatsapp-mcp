@@ -43,7 +43,40 @@ type MessageEventData struct {
 	SenderContactName string          `json:"sender_contact_name,omitempty"`
 	IsGroup           bool            `json:"is_group"`
 	MediaMetadata     *MediaReference `json:"media_metadata,omitempty"`
+
+	// Phase 5 additive fields (MSG-01/MSG-05/MSG-06/MSG-07/MSG-03). All
+	// omitempty — zero-value means "not set", existing consumers see the
+	// same JSON they always saw.
+	QuotedMessageID     string         `json:"quoted_message_id,omitempty"`
+	IsViewOnce          bool           `json:"is_view_once,omitempty"`
+	IsEphemeral         bool           `json:"is_ephemeral,omitempty"`
+	EphemeralExpiration uint32         `json:"ephemeral_expiration,omitempty"`
+	ReactionsSummary    map[string]int `json:"reactions_summary,omitempty"`
+	EditedAt            *time.Time     `json:"edited_at,omitempty"`
+	EditCount           int            `json:"edit_count,omitempty"`
 }
+
+// ReactionEventData is delivered on EventMessageReacted ("message.reacted").
+// Empty Emoji represents an un-react (reaction removal).
+type ReactionEventData struct {
+	TargetMessageID string    `json:"target_message_id"`
+	ChatJID         string    `json:"chat_jid"`
+	SenderJID       string    `json:"sender_jid"`
+	Emoji           string    `json:"emoji"`
+	Timestamp       time.Time `json:"timestamp"`
+}
+
+// MessageReactedPayload is delivered on EventMessageReacted ("message.reacted").
+type MessageReactedPayload = ReactionEventData
+
+// MessageEditedPayload is delivered on EventMessageEdited ("message.edited").
+// Reuses MessageEventData so the edited content + EditedAt ride on the same
+// shape as a fresh message.
+type MessageEditedPayload = MessageEventData
+
+// MessageRevokedPayload is delivered on EventMessageRevoked ("message.revoked").
+// Reuses MessageEventData (Text will typically be empty for a revoke).
+type MessageRevokedPayload = MessageEventData
 
 // MediaReference contains metadata about media attachments referenced by a
 // message event. The actual binary is fetched via the API using MessageID.

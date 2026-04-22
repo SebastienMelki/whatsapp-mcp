@@ -241,17 +241,21 @@ func buildMessagePayload(msg messaging.MessageWithNames) (EventType, MessageEven
 	}
 
 	data := MessageEventData{
-		MessageID:         msg.ID,
-		ChatJID:           msg.ChatJID,
-		SenderJID:         msg.SenderJID,
-		Text:              msg.Text,
-		Timestamp:         msg.Timestamp,
-		IsFromMe:          msg.IsFromMe,
-		MessageType:       msg.MessageType,
-		ChatName:          msg.ChatName,
-		SenderPushName:    msg.SenderPushName,
-		SenderContactName: msg.SenderContactName,
-		IsGroup:           strings.Contains(msg.ChatJID, "@g.us"),
+		MessageID:           msg.ID,
+		ChatJID:             msg.ChatJID,
+		SenderJID:           msg.SenderJID,
+		Text:                msg.Text,
+		Timestamp:           msg.Timestamp,
+		IsFromMe:            msg.IsFromMe,
+		MessageType:         msg.MessageType,
+		ChatName:            msg.ChatName,
+		SenderPushName:      msg.SenderPushName,
+		SenderContactName:   msg.SenderContactName,
+		IsGroup:             strings.Contains(msg.ChatJID, "@g.us"),
+		QuotedMessageID:     msg.QuotedMessageID,
+		IsViewOnce:          msg.IsViewOnce,
+		IsEphemeral:         msg.IsEphemeral,
+		EphemeralExpiration: msg.EphemeralExpiration,
 	}
 
 	// Add media metadata if present

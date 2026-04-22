@@ -47,6 +47,14 @@ type messageData struct {
 	MessageType string
 	PushName    string // sender's WhatsApp display name from message
 	IsGroup     bool
+
+	// Phase 5 plan 09 additive fields. Zero-value means "not set" — existing
+	// callers that don't populate them get the same persistence shape as
+	// Phase 2.
+	QuotedMessageID     string
+	IsViewOnce          bool
+	IsEphemeral         bool
+	EphemeralExpiration uint32
 }
 
 // getGroupInfoCached fetches group info with database caching to avoid excessive API calls.
@@ -147,13 +155,17 @@ func (c *Client) processMessageData(ctx context.Context, data messageData) error
 	}
 
 	msg := messaging.Message{
-		ID:          data.MessageID,
-		ChatJID:     chatJID,
-		SenderJID:   senderJID,
-		Text:        data.Text,
-		Timestamp:   data.Timestamp,
-		IsFromMe:    data.IsFromMe,
-		MessageType: data.MessageType,
+		ID:                  data.MessageID,
+		ChatJID:             chatJID,
+		SenderJID:           senderJID,
+		Text:                data.Text,
+		Timestamp:           data.Timestamp,
+		IsFromMe:            data.IsFromMe,
+		MessageType:         data.MessageType,
+		QuotedMessageID:     data.QuotedMessageID,
+		IsViewOnce:          data.IsViewOnce,
+		IsEphemeral:         data.IsEphemeral,
+		EphemeralExpiration: data.EphemeralExpiration,
 	}
 
 	if err := c.msgRepo.SaveMessage(ctx, msg); err != nil {
