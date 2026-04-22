@@ -30,6 +30,11 @@ linters:
       check:
         - switch
       default-signifies-exhaustive: true
+    revive:
+      rules:
+        - name: context-as-argument
+          arguments:
+            - allowTypesBefore: "*testing.T,testing.TB"
 
   exclusions:                             # D-09: path + header exclusion
     generated: strict                     # regex: ^// Code generated .* DO NOT EDIT\.$
