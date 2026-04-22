@@ -305,7 +305,10 @@ func (r *repository) SaveBulk(ctx context.Context, messages []Message) error {
 			return fmt.Errorf("messaging: bulk insert message %s: %w", msg.ID, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("messaging: commit bulk messages: %w", err)
+	}
+	return nil
 }
 
 func (r *repository) GetMessageByID(ctx context.Context, id string) (*Message, error) {
@@ -521,7 +524,10 @@ func (r *repository) SavePushNames(ctx context.Context, names map[string]string)
 			return fmt.Errorf("messaging: upsert push name for %s: %w", jid, err)
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("messaging: commit bulk push names: %w", err)
+	}
+	return nil
 }
 
 func (r *repository) GetPushName(ctx context.Context, jid string) (string, error) {

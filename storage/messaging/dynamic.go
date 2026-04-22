@@ -63,7 +63,7 @@ func (r *repository) GetChatMessagesWithNamesFiltered(
 	if err != nil {
 		return nil, fmt.Errorf("messaging: get chat messages with names filtered: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	return scanMessagesWithNames(rows)
 }
@@ -119,7 +119,7 @@ func (r *repository) SearchMessagesWithNamesFiltered(
 	if err != nil {
 		return nil, fmt.Errorf("messaging: search messages with names filtered: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	return scanMessagesWithNames(rows)
 }
@@ -156,7 +156,7 @@ func (r *repository) SearchChatsFiltered(ctx context.Context, search string, use
 	if err != nil {
 		return nil, fmt.Errorf("messaging: search chats filtered: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var chats []Chat
 	for rows.Next() {
@@ -179,7 +179,10 @@ func (r *repository) SearchChatsFiltered(ctx context.Context, search string, use
 		chats = append(chats, fromRowChat(jid, pushName, contactName, lastMsgUnix, unreadCount, isGroup))
 	}
 
-	return chats, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("messaging: iterate chats: %w", err)
+	}
+	return chats, nil
 }
 
 // scanMessagesWithNames converts SQL rows (from messages_with_names view) into MessageWithNames objects.
@@ -238,5 +241,8 @@ func scanMessagesWithNames(rows *sql.Rows) ([]MessageWithNames, error) {
 		messages = append(messages, msg)
 	}
 
-	return messages, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("messaging: iterate messages with names: %w", err)
+	}
+	return messages, nil
 }
