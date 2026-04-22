@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -32,7 +32,7 @@ func (c *Client) getInitialDownloadStatus(mediaType string, fileSize int64, from
 }
 
 // extractMediaMetadata extracts metadata from a WhatsApp message and returns media information.
-func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, fromHistory bool) *storage.MediaMetadata {
+func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, fromHistory bool) *messaging.MediaMetadata {
 	if msg == nil {
 		return nil
 	}
@@ -42,7 +42,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 		fileName := fmt.Sprintf("sticker_%s.webp", messageID[:8])
 		fileSize := int64(sticker.GetFileLength())
 
-		return &storage.MediaMetadata{
+		return &messaging.MediaMetadata{
 			MessageID:      messageID,
 			FileName:       fileName,
 			FileSize:       fileSize,
@@ -63,7 +63,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 		fileName := fmt.Sprintf("image_%s.jpg", messageID[:min(8, len(messageID))])
 		fileSize := int64(img.GetFileLength())
 
-		return &storage.MediaMetadata{
+		return &messaging.MediaMetadata{
 			MessageID:      messageID,
 			FileName:       fileName,
 			FileSize:       fileSize,
@@ -84,7 +84,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 		fileName := fmt.Sprintf("video_%s.mp4", messageID[:min(8, len(messageID))])
 		fileSize := int64(vid.GetFileLength())
 
-		return &storage.MediaMetadata{
+		return &messaging.MediaMetadata{
 			MessageID:      messageID,
 			FileName:       fileName,
 			FileSize:       fileSize,
@@ -111,7 +111,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 		fileName = fmt.Sprintf("%s_%s", messageID[:8], fileName)
 		fileSize := int64(aud.GetFileLength())
 
-		return &storage.MediaMetadata{
+		return &messaging.MediaMetadata{
 			MessageID:      messageID,
 			FileName:       fileName,
 			FileSize:       fileSize,
@@ -137,7 +137,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 		}
 		fileSize := int64(doc.GetFileLength())
 
-		return &storage.MediaMetadata{
+		return &messaging.MediaMetadata{
 			MessageID:      messageID,
 			FileName:       fileName,
 			FileSize:       fileSize,
@@ -176,7 +176,7 @@ func (c *Client) shouldAutoDownload(mediaType string, fileSize int64) bool {
 
 // downloadMedia downloads media from WhatsApp and saves it to disk.
 // It returns the relative file path on success.
-func (c *Client) downloadMedia(ctx context.Context, msg *waE2E.Message, meta *storage.MediaMetadata) (string, error) {
+func (c *Client) downloadMedia(ctx context.Context, msg *waE2E.Message, meta *messaging.MediaMetadata) (string, error) {
 	if msg == nil || meta == nil {
 		return "", fmt.Errorf("nil message or metadata")
 	}
@@ -266,7 +266,7 @@ func (c *Client) downloadMedia(ctx context.Context, msg *waE2E.Message, meta *st
 }
 
 // generateMediaFilePath creates a unique file path based on media metadata.
-func (c *Client) generateMediaFilePath(meta *storage.MediaMetadata) (string, error) {
+func (c *Client) generateMediaFilePath(meta *messaging.MediaMetadata) (string, error) {
 	// determine subdirectory based on MIME type
 	var subdir string
 	switch {
@@ -298,7 +298,7 @@ func (c *Client) generateMediaFilePath(meta *storage.MediaMetadata) (string, err
 // verifyDownload checks file integrity after download.
 // Note: whatsmeow's Download() already validates HMAC, encrypted SHA256, and decrypted SHA256.
 // This function only performs basic sanity checks on the written file.
-func (c *Client) verifyDownload(filePath string, meta *storage.MediaMetadata) error {
+func (c *Client) verifyDownload(filePath string, meta *messaging.MediaMetadata) error {
 	stat, err := os.Stat(filePath)
 	if err != nil {
 		return fmt.Errorf("file not accessible: %w", err)
@@ -321,7 +321,7 @@ func (c *Client) verifyDownload(filePath string, meta *storage.MediaMetadata) er
 
 // downloadMediaWithRetry downloads media with retry logic for transient failures.
 // It returns the relative file path on success.
-func (c *Client) downloadMediaWithRetry(ctx context.Context, msg *waE2E.Message, meta *storage.MediaMetadata) (string, error) {
+func (c *Client) downloadMediaWithRetry(ctx context.Context, msg *waE2E.Message, meta *messaging.MediaMetadata) (string, error) {
 	maxRetries := 3
 	backoff := time.Second
 	var allErrors []string

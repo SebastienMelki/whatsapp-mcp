@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 
 	"github.com/stretchr/testify/require"
 )
@@ -36,7 +36,7 @@ func TestHistoryDownloadPool_RespectsPoolSize(t *testing.T) {
 		callCount atomic.Int32
 	)
 
-	fakeDownload := func(ctx context.Context, meta *storage.MediaMetadata) error {
+	fakeDownload := func(ctx context.Context, meta *messaging.MediaMetadata) error {
 		callCount.Add(1)
 		n := active.Add(1)
 		defer active.Add(-1)
@@ -60,9 +60,9 @@ func TestHistoryDownloadPool_RespectsPoolSize(t *testing.T) {
 		}
 	}
 
-	downloads := make([]*storage.MediaMetadata, numDownloads)
+	downloads := make([]*messaging.MediaMetadata, numDownloads)
 	for i := 0; i < numDownloads; i++ {
-		downloads[i] = &storage.MediaMetadata{
+		downloads[i] = &messaging.MediaMetadata{
 			MessageID: fmt.Sprintf("test-msg-%d", i),
 		}
 	}
