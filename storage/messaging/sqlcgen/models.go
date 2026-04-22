@@ -8,6 +8,16 @@ import (
 	"database/sql"
 )
 
+type CallLog struct {
+	CallID    string
+	ChatJid   string
+	CallerJid string
+	EventType string
+	Reason    sql.NullString
+	Timestamp int64
+	CreatedAt sql.NullTime
+}
+
 type Chat struct {
 	Jid             string
 	PushName        sql.NullString
@@ -16,6 +26,15 @@ type Chat struct {
 	UnreadCount     sql.NullInt64
 	IsGroup         sql.NullBool
 	CreatedAt       sql.NullTime
+}
+
+type EditHistory struct {
+	ID         int64
+	MessageID  string
+	EditedAt   int64
+	OldContent sql.NullString
+	NewContent sql.NullString
+	CreatedAt  sql.NullTime
 }
 
 type GroupParticipant struct {
@@ -45,14 +64,24 @@ type MediaMetadatum struct {
 }
 
 type Message struct {
-	ID          string
-	ChatJid     string
-	SenderJid   string
-	Text        sql.NullString
-	Timestamp   int64
-	IsFromMe    bool
-	MessageType string
-	CreatedAt   sql.NullTime
+	ID                  string
+	ChatJid             string
+	SenderJid           string
+	Text                sql.NullString
+	Timestamp           int64
+	IsFromMe            bool
+	MessageType         string
+	CreatedAt           sql.NullTime
+	QuotedMessageID     sql.NullString
+	IsViewOnce          sql.NullBool
+	IsEphemeral         sql.NullBool
+	EphemeralExpiration sql.NullInt64
+	DeletedAt           sql.NullInt64
+	VcardContent        sql.NullString
+	LocationLat         sql.NullFloat64
+	LocationLng         sql.NullFloat64
+	LocationName        sql.NullString
+	LocationAddress     sql.NullString
 }
 
 type MessagesWithName struct {
@@ -79,10 +108,51 @@ type MessagesWithName struct {
 	MediaDownloadError     sql.NullString
 }
 
+type PendingMutation struct {
+	ID              int64
+	MutationType    string
+	TargetMessageID string
+	ChatJid         string
+	SenderJid       string
+	Payload         string
+	ReceivedAt      int64
+	ExpiresAt       int64
+	CreatedAt       sql.NullTime
+}
+
+type PollVote struct {
+	ID              int64
+	PollMessageID   string
+	VoterJid        string
+	SelectedIndices string
+	VotedAt         int64
+	CreatedAt       sql.NullTime
+}
+
 type PushName struct {
 	Jid       string
 	PushName  string
 	UpdatedAt int64
+}
+
+type Reaction struct {
+	ID              int64
+	TargetMessageID string
+	ChatJid         string
+	SenderJid       string
+	Emoji           string
+	Timestamp       int64
+	CreatedAt       sql.NullTime
+}
+
+type Receipt struct {
+	ID           int64
+	MessageID    string
+	ChatJid      string
+	RecipientJid string
+	ReceiptType  string
+	ReceivedAt   int64
+	CreatedAt    sql.NullTime
 }
 
 type WebhookDelivery struct {
