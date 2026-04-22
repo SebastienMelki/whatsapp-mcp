@@ -123,6 +123,98 @@ func (a *Adapter) rawEventHandler(raw any) {
 	case *events.CallPreAccept, *events.CallTransport, *events.UnknownCallEvent:
 		// Internal call-protocol detail; not surfaced as a domain event.
 		return
+
+	// ---- App-state sync events (EVENT-06, D-10). All fan out as a.emit(...)
+	// directly and return so the trailing single-evt path is skipped.
+	case *events.Pin:
+		action := "pinned"
+		if !v.Action.GetPinned() {
+			action = "unpinned"
+		}
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action})
+		return
+	case *events.Archive:
+		action := "archived"
+		if !v.Action.GetArchived() {
+			action = "unarchived"
+		}
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action})
+		return
+	case *events.Mute:
+		action := "muted"
+		if !v.Action.GetMuted() {
+			action = "unmuted"
+		}
+		val := ""
+		if v.Action.GetMuteEndTimestamp() != 0 {
+			val = fmt.Sprintf("%d", v.Action.GetMuteEndTimestamp())
+		}
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action, Value: val})
+		return
+	case *events.Star:
+		action := "starred"
+		if !v.Action.GetStarred() {
+			action = "unstarred"
+		}
+		// Star is a per-message event; ChatJID (not JID) identifies the chat.
+		// MessageID rides along in Value so consumers can locate the target.
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.ChatJID), Timestamp: v.Timestamp, Action: action, Value: v.MessageID})
+		return
+	case *events.DeleteForMe:
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.ChatJID), Timestamp: v.Timestamp, Action: "message_deleted_for_me", Value: v.MessageID})
+		return
+	case *events.MarkChatAsRead:
+		action := "read_all"
+		if !v.Action.GetRead() {
+			action = "unread_all"
+		}
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action})
+		return
+	case *events.ClearChat:
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: "cleared"})
+		return
+	case *events.DeleteChat:
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: "deleted"})
+		return
+	case *events.PushNameSetting:
+		a.emit(whatsapp.AppStateEvent{Timestamp: v.Timestamp, Action: "push_name_changed", Value: v.Action.GetName()})
+		return
+	case *events.UnarchiveChatsSetting:
+		a.emit(whatsapp.AppStateEvent{Timestamp: v.Timestamp, Action: "unarchive_setting_changed", Value: fmt.Sprintf("%t", v.Action.GetUnarchiveChats())})
+		return
+	case *events.UserStatusMute:
+		action := "status_muted"
+		if !v.Action.GetMuted() {
+			action = "status_unmuted"
+		}
+		a.emit(whatsapp.AppStateEvent{ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action})
+		return
+
+	// ---- Label events (EVENT-06, label sub-tree).
+	case *events.LabelEdit:
+		a.emit(whatsapp.LabelEvent{
+			LabelID:    v.LabelID,
+			Timestamp:  v.Timestamp,
+			Action:     "edited",
+			LabelName:  v.Action.GetName(),
+			LabelColor: fmt.Sprintf("%d", v.Action.GetColor()),
+		})
+		return
+	case *events.LabelAssociationChat:
+		action := "chat_labeled"
+		if !v.Action.GetLabeled() {
+			action = "chat_unlabeled"
+		}
+		a.emit(whatsapp.LabelEvent{LabelID: v.LabelID, ChatJID: wrapJID(v.JID), Timestamp: v.Timestamp, Action: action})
+		return
+	case *events.LabelAssociationMessage:
+		action := "message_labeled"
+		if !v.Action.GetLabeled() {
+			action = "message_unlabeled"
+		}
+		a.emit(whatsapp.LabelEvent{LabelID: v.LabelID, ChatJID: wrapJID(v.JID), MessageID: v.MessageID, Timestamp: v.Timestamp, Action: action})
+		return
+
 	default:
 		// unhandled whatsmeow event — intentional no-op for Phase 3.
 		return
