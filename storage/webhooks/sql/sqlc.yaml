@@ -1,0 +1,15 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "../../migrations"
+    queries: "queries"
+    gen:
+      go:
+        package: "sqlcgen"
+        sql_package: "database/sql"
+        out: "../sqlcgen"
+        emit_json_tags: false
+        emit_empty_slices: true
+        emit_interface: false
+        emit_prepared_queries: false
+        emit_db_tags: false
