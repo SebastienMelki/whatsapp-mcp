@@ -18,6 +18,13 @@ import (
 	"go.mau.fi/whatsmeow/proto/waE2E"
 )
 
+// shortID returns the first up-to-8 runes of a message ID, used to build
+// display-friendly filenames without risking an index-out-of-range panic when
+// the ID is shorter than 8 bytes (e.g. synthetic events, test fixtures).
+func shortID(id string) string {
+	return id[:min(8, len(id))]
+}
+
 // getInitialDownloadStatus determines the initial download status based on auto-download configuration.
 func (c *Client) getInitialDownloadStatus(mediaType string, fileSize int64, fromHistory bool) string {
 	// check if auto-download is enabled based on source
@@ -39,7 +46,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 
 	// sticker message
 	if sticker := msg.GetStickerMessage(); sticker != nil {
-		fileName := fmt.Sprintf("sticker_%s.webp", messageID[:8])
+		fileName := fmt.Sprintf("sticker_%s.webp", shortID(messageID))
 		fileSize := int64(sticker.GetFileLength())
 
 		return &messaging.MediaMetadata{
@@ -60,7 +67,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 	// image message
 	if img := msg.GetImageMessage(); img != nil {
 		// * images don't have filename field, generate from message ID
-		fileName := fmt.Sprintf("image_%s.jpg", messageID[:min(8, len(messageID))])
+		fileName := fmt.Sprintf("image_%s.jpg", shortID(messageID))
 		fileSize := int64(img.GetFileLength())
 
 		return &messaging.MediaMetadata{
@@ -81,7 +88,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 	// video message
 	if vid := msg.GetVideoMessage(); vid != nil {
 		// * videos don't have filename field, generate from message ID
-		fileName := fmt.Sprintf("video_%s.mp4", messageID[:min(8, len(messageID))])
+		fileName := fmt.Sprintf("video_%s.mp4", shortID(messageID))
 		fileSize := int64(vid.GetFileLength())
 
 		return &messaging.MediaMetadata{
@@ -108,7 +115,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 			fileName = "voice_note.ogg"
 			mediaType = "ptt"
 		}
-		fileName = fmt.Sprintf("%s_%s", messageID[:8], fileName)
+		fileName = fmt.Sprintf("%s_%s", shortID(messageID), fileName)
 		fileSize := int64(aud.GetFileLength())
 
 		return &messaging.MediaMetadata{
@@ -129,7 +136,7 @@ func (c *Client) extractMediaMetadata(msg *waE2E.Message, messageID string, from
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		fileName := doc.GetFileName()
 		if fileName == "" {
-			fileName = fmt.Sprintf("document_%s", messageID[:8])
+			fileName = fmt.Sprintf("document_%s", shortID(messageID))
 			// try to add extension from MIME type
 			if ext := mimeToExtension(doc.GetMimetype()); ext != "" {
 				fileName += ext
@@ -290,7 +297,7 @@ func (c *Client) generateMediaFilePath(meta *messaging.MediaMetadata) (string, e
 	}
 
 	// ensure filename starts with message ID for uniqueness
-	fileName := fmt.Sprintf("%s_%s_%s", meta.MessageID[:min(8, len(meta.MessageID))], timestamp, safeName)
+	fileName := fmt.Sprintf("%s_%s_%s", shortID(meta.MessageID), timestamp, safeName)
 
 	return filepath.Join(c.mediaConfig.StoragePath, subdir, fileName), nil
 }
