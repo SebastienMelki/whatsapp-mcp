@@ -4,6 +4,7 @@
 package whatsapp
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -68,6 +69,39 @@ func (j JID) Server() string {
 		return ""
 	}
 	return j.raw[at+1:]
+}
+
+// MarshalJSON renders JID as its canonical string form. Required so
+// domain events containing JID fields (e.g. MessageEdit, ReactionEvent)
+// round-trip cleanly through pending_mutations.payload JSON — without
+// this, the unexported `raw` field would marshal to an empty object.
+func (j JID) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(j.raw)
+	if err != nil {
+		return nil, fmt.Errorf("whatsapp: JID marshal: %w", err)
+	}
+	return b, nil
+}
+
+// UnmarshalJSON parses a JSON string back into a JID. Rejects JSON
+// nulls (leaves j zero) but otherwise delegates to ParseJID so the
+// "missing @ separator" and empty-string guards keep firing on bad
+// input.
+func (j *JID) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return fmt.Errorf("whatsapp: JID unmarshal: %w", err)
+	}
+	if s == "" {
+		*j = JID{}
+		return nil
+	}
+	parsed, err := ParseJID(s)
+	if err != nil {
+		return err
+	}
+	*j = parsed
+	return nil
 }
 
 // WithoutDevice strips the ".agent:device" segment from the user part,

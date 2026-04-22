@@ -463,7 +463,7 @@ func TestMessageExtensions_ViewOnce(t *testing.T) {
 
 	captured := webhooks.Captured()
 	require.Len(t, captured, 1)
-	require.True(t, captured[0].Message.IsViewOnce, "is_view_once must flow through to webhook")
+	require.True(t, captured[0].IsViewOnce, "is_view_once must flow through to webhook")
 }
 
 func TestMessageExtensions_Ephemeral(t *testing.T) {
@@ -486,8 +486,8 @@ func TestMessageExtensions_Ephemeral(t *testing.T) {
 
 	captured := webhooks.Captured()
 	require.Len(t, captured, 1)
-	require.True(t, captured[0].Message.IsEphemeral)
-	require.Equal(t, uint32(7*24*3600), captured[0].Message.EphemeralExpiration)
+	require.True(t, captured[0].IsEphemeral)
+	require.Equal(t, uint32(7*24*3600), captured[0].EphemeralExpiration)
 }
 
 func TestMessageExtensions_Quoted(t *testing.T) {
@@ -507,7 +507,7 @@ func TestMessageExtensions_Quoted(t *testing.T) {
 
 	captured := webhooks.Captured()
 	require.Len(t, captured, 1)
-	require.Equal(t, "ABC123", captured[0].Message.QuotedMessageID)
+	require.Equal(t, "ABC123", captured[0].QuotedMessageID)
 }
 
 func TestPendingMutationsTTL(t *testing.T) {

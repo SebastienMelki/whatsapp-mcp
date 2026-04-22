@@ -254,21 +254,29 @@ func (c *Client) handleMessageEdit(e MessageEdit) {
 		}, e)
 		return
 	}
-	// T-05-24 mitigation: only the original sender may edit the message.
-	// Reject cross-sender edits silently (but log) so an attacker who
-	// fabricates an edit ProtocolMessage against a target id they do not
-	// own cannot mutate someone else's text.
-	if target.SenderJID != senderJID {
-		c.log.Warnf("handleMessageEdit: sender mismatch on %s (target sender=%s, edit sender=%s) — ignoring",
-			e.TargetID, target.SenderJID, senderJID)
-		return
-	}
-	c.applyEdit(ctx, e, target.Text)
+	c.applyEdit(ctx, e, target)
 }
 
 // applyEdit updates messages.text, appends to edit_history, and emits the
 // message.edited webhook carrying the new content.
-func (c *Client) applyEdit(ctx context.Context, e MessageEdit, oldContent string) {
+//
+// T-05-24 mitigation: the caller must pass the already-fetched target
+// Message. applyEdit compares target.SenderJID to the normalized edit
+// sender and aborts on mismatch — an attacker who fabricates an edit
+// ProtocolMessage against a target id they do not own cannot mutate
+// someone else's text here or via the drain path.
+func (c *Client) applyEdit(ctx context.Context, e MessageEdit, target *messaging.Message) {
+	if target == nil {
+		c.log.Errorf("applyEdit: nil target for %s", e.TargetID)
+		return
+	}
+	editSender := c.normalizeJID(ctx, e.SenderJID).String()
+	if target.SenderJID != editSender {
+		c.log.Warnf("applyEdit: sender mismatch on %s (target sender=%s, edit sender=%s) — ignoring",
+			e.TargetID, target.SenderJID, editSender)
+		return
+	}
+	oldContent := target.Text
 	if err := c.msgRepo.UpdateMessageText(ctx, e.TargetID, e.NewContent); err != nil {
 		c.log.Errorf("applyEdit: update text for %s: %v", e.TargetID, err)
 	}
@@ -383,11 +391,12 @@ func (c *Client) drainPendingMutationsFor(ctx context.Context, messageID string)
 			if err := json.Unmarshal([]byte(p.Payload), &e); err != nil {
 				c.log.Errorf("drain: unmarshal edit %d: %v", p.ID, err)
 			} else {
-				var old string
-				if cur, err := c.msgRepo.GetMessageByID(ctx, p.TargetMessageID); err == nil && cur != nil {
-					old = cur.Text
+				cur, err := c.msgRepo.GetMessageByID(ctx, p.TargetMessageID)
+				if err != nil || cur == nil {
+					c.log.Warnf("drain: edit %d target lookup failed: err=%v nil=%v", p.ID, err, cur == nil)
+				} else {
+					c.applyEdit(ctx, e, cur)
 				}
-				c.applyEdit(ctx, e, old)
 			}
 		case "revoke":
 			var rv MessageRevoke
