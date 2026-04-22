@@ -3,9 +3,6 @@ package webhook
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,10 +36,12 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 	req.Header.Set("X-Webhook-ID", webhook.ID)
 	req.Header.Set("X-Event-ID", payload.ID)
 
-	// Calculate HMAC signature if secret is configured
+	// Attach Stripe-style HMAC signature if a secret is configured.
+	// The canonical signing input is "<unix>." + raw body bytes; see
+	// docs/webhook-signing.md for consumer verifier examples in Go, Node, and
+	// Python.
 	if webhook.Secret != "" {
-		signature := calculateSignature(jsonData, webhook.Secret)
-		req.Header.Set("X-Webhook-Signature", signature)
+		req.Header.Set("X-WA-Signature", SignPayload(jsonData, webhook.Secret, time.Now()))
 	}
 
 	resp, err := m.httpClient.Do(req)
@@ -105,9 +104,3 @@ func (m *WebhookManager) recordFailure(ctx context.Context, webhook webhooks.Reg
 	return err
 }
 
-// calculateSignature computes HMAC-SHA256 signature for webhook authenticity.
-func calculateSignature(payload []byte, secret string) string {
-	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(payload)
-	return hex.EncodeToString(mac.Sum(nil))
-}
