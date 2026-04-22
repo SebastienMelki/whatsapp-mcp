@@ -19,10 +19,10 @@ import "time"
 // envelope is a backward-incompatible change and requires a new EventType
 // (e.g. "message.received.v2").
 type WebhookPayload struct {
-	ID        string           `json:"id"`         // Event UUID
-	EventType string           `json:"event_type"` // "message.received" or "message.sent"
-	Timestamp time.Time        `json:"timestamp"`
-	Data      MessageEventData `json:"data"`
+	ID        string    `json:"id"`         // Event UUID
+	EventType EventType `json:"event_type"` // e.g. EventMessageReceived / EventMessageSent
+	Timestamp time.Time `json:"timestamp"`
+	Data      any       `json:"data"` // payload struct (MessageEventData for message.* events)
 }
 
 // MessageEventData contains the message event details carried inside

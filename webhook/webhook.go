@@ -105,34 +105,47 @@ func (m *WebhookManager) Stop() {
 	close(m.deliveryChan)
 }
 
-// EmitMessageEvent emits a message event to all registered webhooks.
+// Emit is the canonical outgoing-webhook path: build an envelope around the
+// typed event + payload and dispatch to every registered webhook whose
+// event_types filter matches. Returns nil without touching the delivery
+// channel if the manager is already stopping (m.ctx cancelled) so that a
+// racing event arriving during shutdown does not panic with "send on closed
+// channel".
 //
-// If the manager is already stopping (m.ctx cancelled), this returns nil
-// without touching m.deliveryChan. Stop() closes that channel after wg.Wait,
-// and a racing whatsmeow event arriving during shutdown would otherwise panic
-// with "send on closed channel". The ctx.Done() case inside the select
-// handles the window between ctx cancellation and channel close.
-func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error {
+// EmitMessageEvent is a thin shim over this method; new call sites should use
+// Emit directly.
+func (m *WebhookManager) Emit(ctx context.Context, evt EventType, payload any) error {
 	// Fast path: if the manager is stopping, don't touch the channel.
 	if err := m.ctx.Err(); err != nil {
 		return nil
 	}
 
+	wp := WebhookPayload{
+		ID:        uuid.New().String(),
+		EventType: evt,
+		Timestamp: time.Now(),
+		Data:      payload,
+	}
+	return m.dispatch(ctx, wp)
+}
+
+// dispatch fans a constructed WebhookPayload out to every registered webhook
+// whose event_types filter matches. Used by both Emit (new canonical) and
+// EmitMessageEvent (deprecated shim).
+func (m *WebhookManager) dispatch(_ context.Context, payload WebhookPayload) error {
 	regs, err := m.repo.ListWebhooks(m.ctx, true) // active only
 	if err != nil {
 		return err
 	}
 
-	payload := m.buildMessagePayload(msg)
-
+	eventTypeStr := string(payload.EventType)
 	for _, wh := range regs {
 		// Filter by event types using prefix-match semantics: a consumer
 		// registered with "message" receives all "message.*" events.
-		if !matchesEventType(wh.EventTypes, payload.EventType) {
+		if !matchesEventType(wh.EventTypes, eventTypeStr) {
 			continue
 		}
 
-		// Enqueue delivery task (non-blocking)
 		task := &deliveryTask{
 			webhook: wh,
 			payload: payload,
@@ -146,7 +159,7 @@ func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error 
 			// Manager is shutting down; abandon remaining webhooks.
 			return nil
 		default:
-			// Channel full - log warning but don't block message processing
+			// Channel full - log warning but don't block event processing
 			m.log.Printf("Warning: Webhook delivery queue full, dropping event for webhook %s", wh.ID)
 		}
 	}
@@ -154,11 +167,22 @@ func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error 
 	return nil
 }
 
-// buildMessagePayload converts a messaging message to a webhook payload.
-func (m *WebhookManager) buildMessagePayload(msg messaging.MessageWithNames) WebhookPayload {
-	eventType := "message.received"
+// EmitMessageEvent emits a message event to all registered webhooks.
+//
+// Deprecated: use Emit(ctx, EventType, any) directly. This method is kept as
+// a thin shim over Emit so existing whatsapp/ callers keep compiling
+// unchanged.
+func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error {
+	evt, data := buildMessagePayload(msg)
+	return m.Emit(m.ctx, evt, data)
+}
+
+// buildMessagePayload converts a messaging message to a typed event +
+// MessageEventData pair. Pure function — no manager state required.
+func buildMessagePayload(msg messaging.MessageWithNames) (EventType, MessageEventData) {
+	evt := EventMessageReceived
 	if msg.IsFromMe {
-		eventType = "message.sent"
+		evt = EventMessageSent
 	}
 
 	data := MessageEventData{
@@ -186,12 +210,7 @@ func (m *WebhookManager) buildMessagePayload(msg messaging.MessageWithNames) Web
 		}
 	}
 
-	return WebhookPayload{
-		ID:        uuid.New().String(),
-		EventType: eventType,
-		Timestamp: time.Now(),
-		Data:      data,
-	}
+	return evt, data
 }
 
 // worker processes delivery tasks from the queue.

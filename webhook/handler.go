@@ -457,7 +457,7 @@ func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID 
 	// Create a test payload
 	testPayload := WebhookPayload{
 		ID:        uuid.New().String(),
-		EventType: "message.received",
+		EventType: EventMessageReceived,
 		Timestamp: time.Now(),
 		Data: MessageEventData{
 			MessageID:   "TEST-" + uuid.New().String(),

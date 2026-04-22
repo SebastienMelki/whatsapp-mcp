@@ -68,7 +68,7 @@ func (m *WebhookManager) deliverWebhook(webhook webhooks.Registration, payload W
 	deliveryAttempt := webhooks.DeliveryAttempt{
 		WebhookID:     webhook.ID,
 		PayloadID:     payload.ID,
-		EventType:     payload.EventType,
+		EventType:     string(payload.EventType),
 		AttemptNumber: attempt,
 		StatusCode:    resp.StatusCode,
 		Success:       true,
@@ -90,7 +90,7 @@ func (m *WebhookManager) recordFailure(ctx context.Context, webhook webhooks.Reg
 	deliveryAttempt := webhooks.DeliveryAttempt{
 		WebhookID:     webhook.ID,
 		PayloadID:     payload.ID,
-		EventType:     payload.EventType,
+		EventType:     string(payload.EventType),
 		AttemptNumber: attempt,
 		StatusCode:    statusCode,
 		Success:       false,

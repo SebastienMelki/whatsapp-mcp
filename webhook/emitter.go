@@ -10,6 +10,5 @@ type WebhookEmitter interface {
 }
 
 // Compile-time assertion that WebhookManager satisfies WebhookEmitter.
-// NOTE: Emit is implemented on WebhookManager in plan 04-03; until then this
-// assertion is commented out to keep the tree green. Uncomment in 04-03.
-// var _ WebhookEmitter = (*WebhookManager)(nil)
+// Emit is implemented on WebhookManager in webhook/webhook.go (plan 04-03).
+var _ WebhookEmitter = (*WebhookManager)(nil)
