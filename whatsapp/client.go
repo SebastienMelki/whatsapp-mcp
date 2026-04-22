@@ -109,6 +109,10 @@ func (c *Client) dispatch(evt Event) {
 		c.handlePresence(v)
 	case TypingUpdate:
 		c.handleTyping(v)
+	case GroupMemberEvent:
+		c.handleGroupMemberEvent(v)
+	case GroupMetaEvent:
+		c.handleGroupMetaEvent(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:

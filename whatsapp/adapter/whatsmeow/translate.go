@@ -1,6 +1,9 @@
 package whatsmeowadapter
 
 import (
+	"fmt"
+	"time"
+
 	waHistorySync "go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -38,15 +41,45 @@ func (a *Adapter) rawEventHandler(raw any) {
 			NewPushName: v.NewPushName,
 		}
 	case *events.GroupInfo:
-		name := ""
-		if v.Name != nil {
-			name = v.Name.Name
+		a.fanOutGroupInfo(v)
+		return
+	case *events.JoinedGroup:
+		// *events.JoinedGroup has no Timestamp field (its embedded
+		// types.GroupInfo is the static metadata struct, not the
+		// events.GroupInfo sibling which does carry a timestamp). Mint
+		// an emit-time wall clock so the domain contract stays uniform
+		// with the other group.* events.
+		groupJID := wrapJID(v.JID)
+		actorJID := whatsapp.JID{}
+		if v.Sender != nil {
+			actorJID = wrapJID(*v.Sender)
 		}
-		evt = whatsapp.GroupInfoChange{
-			JID:       wrapJID(v.JID),
-			Name:      name,
-			Timestamp: v.Timestamp,
+		a.emit(whatsapp.GroupMemberEvent{
+			GroupJID:  groupJID,
+			ActorJID:  actorJID,
+			Timestamp: time.Now().UTC(),
+			Action:    "joined",
+			Members:   []whatsapp.JID{},
+		})
+		return
+	case *events.Picture:
+		groupJID := wrapJID(v.JID)
+		actor := whatsapp.JID{}
+		if !v.Author.IsEmpty() {
+			actor = wrapJID(v.Author)
 		}
+		changeVal := "changed"
+		if v.Remove {
+			changeVal = "removed"
+		}
+		a.emit(whatsapp.GroupMetaEvent{
+			GroupJID:   groupJID,
+			ActorJID:   actor,
+			Timestamp:  v.Timestamp,
+			ChangeType: "picture",
+			NewValue:   changeVal,
+		})
+		return
 	case *events.Connected:
 		// Pitfall 1: Store.ID may still be nil right after connect — emit a
 		// zero SelfJID and let the domain fall back to OwnJID(ctx) lazily.
@@ -80,12 +113,94 @@ func (a *Adapter) rawEventHandler(raw any) {
 		return
 	}
 
+	if evt == nil {
+		return
+	}
+	a.emit(evt)
+}
+
+// emit forwards a single translated domain event to the registered handler,
+// if any. Extracted from rawEventHandler so that multi-emit cases (e.g.
+// *events.GroupInfo, which may fan out into several GroupMemberEvent /
+// GroupMetaEvent values per whatsmeow event) can deliver each variant
+// directly without routing through the single-assignment evt path.
+func (a *Adapter) emit(evt whatsapp.Event) {
 	a.mu.Lock()
 	fn := a.onEvt
 	a.mu.Unlock()
 	if fn != nil && evt != nil {
 		fn(evt)
 	}
+}
+
+// fanOutGroupInfo expands a single *events.GroupInfo whatsmeow event into
+// zero-or-more domain GroupMemberEvent / GroupMetaEvent emissions covering
+// every populated sub-field (Name, Topic, Locked, Announce, Ephemeral,
+// Join, Leave, Promote, Demote). For back-compat with the Phase 3
+// handleGroupInfo path, a GroupInfoChange event is also emitted whenever
+// Name is present. See 05-04-groups-PLAN for the full event→webhook
+// mapping (EVENT-03).
+func (a *Adapter) fanOutGroupInfo(v *events.GroupInfo) {
+	groupJID := wrapJID(v.JID)
+	actorJID := whatsapp.JID{}
+	if v.Sender != nil {
+		actorJID = wrapJID(*v.Sender)
+	}
+	ts := v.Timestamp
+
+	if v.Name != nil {
+		a.emit(whatsapp.GroupMetaEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, ChangeType: "name", NewValue: v.Name.Name})
+	}
+	if v.Topic != nil {
+		a.emit(whatsapp.GroupMetaEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, ChangeType: "description", NewValue: v.Topic.Topic})
+	}
+	if v.Locked != nil {
+		a.emit(whatsapp.GroupMetaEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, ChangeType: "locked", NewValue: boolStr(v.Locked.IsLocked)})
+	}
+	if v.Announce != nil {
+		a.emit(whatsapp.GroupMetaEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, ChangeType: "announce", NewValue: boolStr(v.Announce.IsAnnounce)})
+	}
+	if v.Ephemeral != nil {
+		a.emit(whatsapp.GroupMetaEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, ChangeType: "ephemeral", NewValue: fmt.Sprintf("%d", v.Ephemeral.DisappearingTimer)})
+	}
+	if len(v.Join) > 0 {
+		a.emit(whatsapp.GroupMemberEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, Action: "added", Members: wrapJIDs(v.Join)})
+	}
+	if len(v.Leave) > 0 {
+		a.emit(whatsapp.GroupMemberEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, Action: "removed", Members: wrapJIDs(v.Leave)})
+	}
+	if len(v.Promote) > 0 {
+		a.emit(whatsapp.GroupMemberEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, Action: "promoted", Members: wrapJIDs(v.Promote)})
+	}
+	if len(v.Demote) > 0 {
+		a.emit(whatsapp.GroupMemberEvent{GroupJID: groupJID, ActorJID: actorJID, Timestamp: ts, Action: "demoted", Members: wrapJIDs(v.Demote)})
+	}
+
+	// BACK-COMPAT: still emit GroupInfoChange for name changes so the Phase-3
+	// handleGroupInfo path keeps working unchanged.
+	if v.Name != nil {
+		a.emit(whatsapp.GroupInfoChange{JID: groupJID, Name: v.Name.Name, Timestamp: ts})
+	}
+}
+
+// boolStr renders a bool as the canonical "true"/"false" string used in
+// GroupMetaEvent.NewValue wire payloads.
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+// wrapJIDs maps a slice of whatsmeow types.JID to domain whatsapp.JID,
+// preserving order. Returns a non-nil slice even for empty input so JSON
+// serialization of GroupMemberEvent.Members stays consistent.
+func wrapJIDs(js []types.JID) []whatsapp.JID {
+	out := make([]whatsapp.JID, len(js))
+	for i, j := range js {
+		out[i] = wrapJID(j)
+	}
+	return out
 }
 
 // translateMessage converts *events.Message to whatsapp.IncomingMessage.
