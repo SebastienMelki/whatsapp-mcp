@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"whatsapp-mcp/storage/webhooks"
+	"whatsapp-mcp/whatsapp"
 
 	"github.com/google/uuid"
 )
@@ -206,7 +207,7 @@ func generateSecret() (string, error) {
 
 // CreateWebhook handles POST /api/webhooks
 func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	var req CreateWebhookRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -287,7 +288,7 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 
 // ListWebhooks handles GET /api/webhooks
 func (h *Handler) ListWebhooks(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	regs, err := h.repo.ListWebhooks(ctx, false) // include inactive
 	if err != nil {
@@ -349,7 +350,7 @@ func (h *Handler) HandleWebhookByID(w http.ResponseWriter, r *http.Request) {
 
 // GetWebhook handles GET /api/webhooks/{id}
 func (h *Handler) GetWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
@@ -394,7 +395,7 @@ type UpdateWebhookRequest struct {
 
 // UpdateWebhook handles PUT /api/webhooks/{id}
 func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
@@ -503,7 +504,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 // DeleteWebhook handles DELETE /api/webhooks/{id}
 func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	if err := h.repo.DeleteWebhook(ctx, webhookID); err != nil {
 		if strings.Contains(err.Error(), "webhook not found:") {
@@ -519,7 +520,7 @@ func (h *Handler) DeleteWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 // TestWebhook handles POST /api/webhooks/{id}/test
 func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID string) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	wh, err := h.repo.GetWebhook(ctx, webhookID)
 	if err != nil {
@@ -570,7 +571,7 @@ func (h *Handler) TestWebhook(w http.ResponseWriter, r *http.Request, webhookID 
 
 // GetWebhookStats handles GET /api/webhooks/{id}/stats
 func (h *Handler) GetWebhookStats(w http.ResponseWriter, r *http.Request, webhookID string) {
-	ctx := r.Context()
+	ctx := whatsapp.WithCorrelationID(r.Context(), whatsapp.NewCorrelationID())
 
 	// Check webhook exists
 	if _, err := h.repo.GetWebhook(ctx, webhookID); err != nil {
