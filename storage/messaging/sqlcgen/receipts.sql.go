@@ -10,12 +10,10 @@ import (
 )
 
 const getReceiptsForMessage = `-- name: GetReceiptsForMessage :many
-);
-
 SELECT id, message_id, chat_jid, recipient_jid, receipt_type, received_at
 FROM receipts
 WHERE message_id = ?
-ORDER BY received_at A
+ORDER BY received_at ASC
 `
 
 type GetReceiptsForMessageRow struct {
@@ -61,7 +59,7 @@ const saveReceipt = `-- name: SaveReceipt :exec
 
 INSERT OR IGNORE INTO receipts
   (message_id, chat_jid, recipient_jid, receipt_type, received_at)
-VALUES (?, ?, ?, ?,
+VALUES (?, ?, ?, ?, ?)
 `
 
 type SaveReceiptParams struct {
@@ -72,8 +70,7 @@ type SaveReceiptParams struct {
 	ReceivedAt   int64
 }
 
-// Queries for the receipts table (EVENT-01). Skeleton bodies only — wired into
-// repository methods in subsequent Phase 5 plans.
+// Queries for the receipts table (EVENT-01).
 func (q *Queries) SaveReceipt(ctx context.Context, arg SaveReceiptParams) error {
 	_, err := q.db.ExecContext(ctx, saveReceipt,
 		arg.MessageID,

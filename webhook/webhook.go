@@ -223,6 +223,15 @@ func (m *WebhookManager) EmitMessageEvent(msg messaging.MessageWithNames) error 
 	return m.Emit(m.ctx, evt, data)
 }
 
+// EmitEvent is the domain-facing shim over Emit that accepts a plain string
+// event type. It exists so the whatsapp package's WebhookManager interface
+// can reference a `string` event type parameter without importing this
+// package (whatsapp <- webhook, never the reverse). Callers inside this
+// package should keep using Emit directly with the typed EventType.
+func (m *WebhookManager) EmitEvent(ctx context.Context, eventType string, payload any) error {
+	return m.Emit(ctx, EventType(eventType), payload)
+}
+
 // buildMessagePayload converts a messaging message to a typed event +
 // MessageEventData pair. Pure function — no manager state required.
 func buildMessagePayload(msg messaging.MessageWithNames) (EventType, MessageEventData) {

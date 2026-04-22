@@ -76,10 +76,21 @@ func newTestBench(t *testing.T) (*whatsapp.Client, *whatsapptest.MockWhatsAppCli
 	return client, mock, repo, webhooks
 }
 
-// capturingWebhookManager records every EmitMessageEvent call for later assertion.
+// capturingWebhookManager records every EmitMessageEvent call for later
+// assertion. Phase 5 also records generic EmitEvent(eventType, payload) calls
+// so per-category handler tests (receipts, groups, calls, ...) can assert on
+// them without introducing a second fake.
 type capturingWebhookManager struct {
-	mu     sync.Mutex
-	events []messaging.MessageWithNames
+	mu       sync.Mutex
+	events   []messaging.MessageWithNames
+	emitted  []capturedEmit
+	emitErr  error
+}
+
+// capturedEmit is a record of one EmitEvent call.
+type capturedEmit struct {
+	EventType string
+	Payload   any
 }
 
 func (w *capturingWebhookManager) EmitMessageEvent(m messaging.MessageWithNames) error {
@@ -89,12 +100,28 @@ func (w *capturingWebhookManager) EmitMessageEvent(m messaging.MessageWithNames)
 	return nil
 }
 
+func (w *capturingWebhookManager) EmitEvent(_ context.Context, eventType string, payload any) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.emitted = append(w.emitted, capturedEmit{EventType: eventType, Payload: payload})
+	return w.emitErr
+}
+
 // Captured returns a snapshot copy of currently captured events.
 func (w *capturingWebhookManager) Captured() []messaging.MessageWithNames {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	out := make([]messaging.MessageWithNames, len(w.events))
 	copy(out, w.events)
+	return out
+}
+
+// Emitted returns a snapshot copy of currently captured EmitEvent calls.
+func (w *capturingWebhookManager) Emitted() []capturedEmit {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := make([]capturedEmit, len(w.emitted))
+	copy(out, w.emitted)
 	return out
 }
 

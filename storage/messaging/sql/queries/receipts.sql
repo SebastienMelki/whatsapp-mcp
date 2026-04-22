@@ -1,5 +1,4 @@
--- Queries for the receipts table (EVENT-01). Skeleton bodies only — wired into
--- repository methods in subsequent Phase 5 plans.
+-- Queries for the receipts table (EVENT-01).
 
 -- name: SaveReceipt :exec
 INSERT OR IGNORE INTO receipts

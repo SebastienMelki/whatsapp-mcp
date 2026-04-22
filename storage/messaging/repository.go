@@ -76,6 +76,19 @@ type MediaMetadata struct {
 	CreatedAt         time.Time
 }
 
+// Receipt represents a delivered/read/played/read-self receipt for a single
+// (message_id, recipient_jid, receipt_type) triple (EVENT-01). Rows are
+// written via SaveReceipt (INSERT OR IGNORE on the unique index, so retries
+// are idempotent) and read back by GetReceiptsForMessage.
+type Receipt struct {
+	ID           int64
+	MessageID    string
+	ChatJID      string
+	RecipientJID string
+	ReceiptType  string // "delivered" | "read" | "played" | "read-self"
+	ReceivedAt   time.Time
+}
+
 // PendingMutation is a staged edit/revoke/reaction/poll-vote whose target
 // message has not yet been stored (MSG-13). The orphan-mutation drain
 // mechanism looks entries up by TargetMessageID on every SaveMessage call
@@ -129,6 +142,9 @@ type Repository interface {
 	GetChatMessagesWithNamesFiltered(ctx context.Context, chatJID string, limit int, before, after *time.Time, senderJID string) ([]MessageWithNames, error)
 	SearchMessagesWithNamesFiltered(ctx context.Context, query string, useGlob bool, senderJID string, limit int) ([]MessageWithNames, error)
 	SearchChatsFiltered(ctx context.Context, search string, useGlob bool, limit int) ([]Chat, error)
+	// Receipts (EVENT-01)
+	SaveReceipt(ctx context.Context, r Receipt) error
+	GetReceiptsForMessage(ctx context.Context, messageID string) ([]Receipt, error)
 	// Pending mutations (MSG-13 — orphan edit/revoke/reaction/poll_vote storage)
 	SavePendingMutation(ctx context.Context, m PendingMutation) error
 	DrainPendingMutationsForTarget(ctx context.Context, targetMessageID string) ([]PendingMutation, error)
@@ -836,4 +852,46 @@ func (r *repository) PurgeStalePendingMutations(ctx context.Context, before time
 		return 0, fmt.Errorf("messaging: purge stale pending mutations: %w", err)
 	}
 	return n, nil
+}
+
+// ============================================================================
+// Receipts (EVENT-01)
+// ============================================================================
+
+// fromRowReceipt converts a sqlc GetReceiptsForMessageRow into the domain
+// Receipt struct, translating the integer unix seconds column to time.Time.
+func fromRowReceipt(row sqlcgen.GetReceiptsForMessageRow) Receipt {
+	return Receipt{
+		ID:           row.ID,
+		MessageID:    row.MessageID,
+		ChatJID:      row.ChatJid,
+		RecipientJID: row.RecipientJid,
+		ReceiptType:  row.ReceiptType,
+		ReceivedAt:   time.Unix(row.ReceivedAt, 0),
+	}
+}
+
+func (r *repository) SaveReceipt(ctx context.Context, rec Receipt) error {
+	if err := r.q.SaveReceipt(ctx, sqlcgen.SaveReceiptParams{
+		MessageID:    rec.MessageID,
+		ChatJid:      rec.ChatJID,
+		RecipientJid: rec.RecipientJID,
+		ReceiptType:  rec.ReceiptType,
+		ReceivedAt:   rec.ReceivedAt.Unix(),
+	}); err != nil {
+		return fmt.Errorf("messaging: save receipt: %w", err)
+	}
+	return nil
+}
+
+func (r *repository) GetReceiptsForMessage(ctx context.Context, messageID string) ([]Receipt, error) {
+	rows, err := r.q.GetReceiptsForMessage(ctx, messageID)
+	if err != nil {
+		return nil, fmt.Errorf("messaging: get receipts: %w", err)
+	}
+	out := make([]Receipt, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, fromRowReceipt(row))
+	}
+	return out, nil
 }

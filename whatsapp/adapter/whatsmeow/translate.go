@@ -62,6 +62,11 @@ func (a *Adapter) rawEventHandler(raw any) {
 		evt = whatsapp.QRCode{}
 	case *events.PairSuccess:
 		evt = whatsapp.PairSuccess{}
+	case *events.Receipt:
+		evt = translateReceipt(v)
+		if evt == nil {
+			return // silently drop sender/retry/server-error/inactive/peer_msg/hist_sync
+		}
 	default:
 		// unhandled whatsmeow event — intentional no-op for Phase 3.
 		return
@@ -157,5 +162,37 @@ func (a *Adapter) translateHistorySync(v *events.HistorySync) whatsapp.HistorySy
 		IsOnDemand:    isOnDemand,
 		Conversations: convs,
 		PushNames:     pushNames,
+	}
+}
+
+// translateReceipt converts *events.Receipt to whatsapp.ReceiptUpdate,
+// returning nil for receipt types that the domain deliberately drops
+// (sender, retry, server-error, inactive, peer_msg, hist_sync — see
+// 05-RESEARCH.md EVENT-01 for the catalog).
+func translateReceipt(v *events.Receipt) whatsapp.Event {
+	var typ string
+	switch v.Type {
+	case types.ReceiptTypeDelivered:
+		typ = "delivered"
+	case types.ReceiptTypeRead:
+		typ = "read"
+	case types.ReceiptTypePlayed:
+		typ = "played"
+	case types.ReceiptTypeReadSelf:
+		typ = "read-self"
+	default:
+		return nil
+	}
+
+	msgIDs := make([]string, len(v.MessageIDs))
+	for i, id := range v.MessageIDs {
+		msgIDs[i] = string(id)
+	}
+	return whatsapp.ReceiptUpdate{
+		ChatJID:    wrapJID(v.Chat),
+		SenderJID:  wrapJID(v.Sender),
+		MessageIDs: msgIDs,
+		Timestamp:  v.Timestamp,
+		Type:       typ,
 	}
 }

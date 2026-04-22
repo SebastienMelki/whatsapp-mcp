@@ -10,8 +10,16 @@ import (
 )
 
 // WebhookManager defines the interface for webhook emission.
+//
+// EmitEvent is the generic path used by Phase 5+ handlers (receipts, groups,
+// calls, ...): a plain-string event type (e.g. "receipt.delivered") plus an
+// opaque payload struct that the delivery layer marshals to JSON. The domain
+// package deliberately keeps the event-type parameter as `string` to avoid
+// importing the webhook package (which itself depends on whatsapp for
+// correlation-id plumbing — importing webhook from here would cycle).
 type WebhookManager interface {
 	EmitMessageEvent(msg messaging.MessageWithNames) error
+	EmitEvent(ctx context.Context, eventType string, payload any) error
 }
 
 // Client is the thin domain orchestrator. It consumes a WhatsAppClient
@@ -95,6 +103,8 @@ func (c *Client) dispatch(evt Event) {
 		c.handlePushName(v)
 	case GroupInfoChange:
 		c.handleGroupInfo(v)
+	case ReceiptUpdate:
+		c.handleReceipt(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:
