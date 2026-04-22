@@ -376,19 +376,25 @@ func (q *Queries) GetMediaMetadata(ctx context.Context, messageID string) (Media
 }
 
 const getMessageByID = `-- name: GetMessageByID :one
-SELECT id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type
+SELECT id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type,
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 FROM messages
 WHERE id = ?
 `
 
 type GetMessageByIDRow struct {
-	ID          string
-	ChatJid     string
-	SenderJid   string
-	Text        sql.NullString
-	Timestamp   int64
-	IsFromMe    bool
-	MessageType string
+	ID                  string
+	ChatJid             string
+	SenderJid           string
+	Text                sql.NullString
+	Timestamp           int64
+	IsFromMe            bool
+	MessageType         string
+	QuotedMessageID     sql.NullString
+	IsViewOnce          sql.NullBool
+	IsEphemeral         sql.NullBool
+	EphemeralExpiration sql.NullInt64
+	DeletedAt           sql.NullInt64
 }
 
 func (q *Queries) GetMessageByID(ctx context.Context, id string) (GetMessageByIDRow, error) {
@@ -402,6 +408,11 @@ func (q *Queries) GetMessageByID(ctx context.Context, id string) (GetMessageByID
 		&i.Timestamp,
 		&i.IsFromMe,
 		&i.MessageType,
+		&i.QuotedMessageID,
+		&i.IsViewOnce,
+		&i.IsEphemeral,
+		&i.EphemeralExpiration,
+		&i.DeletedAt,
 	)
 	return i, err
 }

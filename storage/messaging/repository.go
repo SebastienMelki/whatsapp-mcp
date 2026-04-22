@@ -231,15 +231,33 @@ func NewRepository(db *sql.DB) Repository {
 // shallow — no translation-helpers package (D-09's anti-bloat intent preserved).
 
 func fromRowMessage(row sqlcgen.GetMessageByIDRow) Message {
-	return Message{
-		ID:          row.ID,
-		ChatJID:     row.ChatJid,
-		SenderJID:   row.SenderJid,
-		Text:        row.Text.String, // sql.NullString → string (empty if null)
-		Timestamp:   time.Unix(row.Timestamp, 0),
-		IsFromMe:    row.IsFromMe,
-		MessageType: row.MessageType,
+	m := Message{
+		ID:              row.ID,
+		ChatJID:         row.ChatJid,
+		SenderJID:       row.SenderJid,
+		Text:            row.Text.String, // sql.NullString → string (empty if null)
+		Timestamp:       time.Unix(row.Timestamp, 0),
+		IsFromMe:        row.IsFromMe,
+		MessageType:     row.MessageType,
+		QuotedMessageID: row.QuotedMessageID.String,
+		IsViewOnce:      row.IsViewOnce.Bool,
+		IsEphemeral:     row.IsEphemeral.Bool,
 	}
+	if row.EphemeralExpiration.Valid {
+		// Stored as INTEGER in SQLite (int64) but the wire type on the
+		// whatsmeow side is uint32 seconds. Clamp to avoid G115 and
+		// negative-time nonsense; anything outside uint32 range is bogus
+		// data we refuse to surface as a valid expiration.
+		v := row.EphemeralExpiration.Int64
+		if v > 0 && v <= int64(^uint32(0)) {
+			m.EphemeralExpiration = uint32(v) //nolint:gosec // bounds checked
+		}
+	}
+	if row.DeletedAt.Valid {
+		t := time.Unix(row.DeletedAt.Int64, 0)
+		m.DeletedAt = &t
+	}
+	return m
 }
 
 func fromRowMessageSimple(id, chatJID, senderJID, messageType string, text sql.NullString, timestamp int64, isFromMe bool) Message {

@@ -15,7 +15,8 @@ INSERT OR REPLACE INTO messages
 VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetMessageByID :one
-SELECT id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type
+SELECT id, chat_jid, sender_jid, text, timestamp, is_from_me, message_type,
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 FROM messages
 WHERE id = ?;
 

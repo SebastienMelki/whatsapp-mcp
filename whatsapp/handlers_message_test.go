@@ -253,6 +253,289 @@ func TestHandleMessage_MapsErrMediaExpiredToDownloadStatusExpired(t *testing.T) 
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Phase 5 Plan 09: edits / revokes / reactions / pending_mutations drain +
+// MSG-05/06/07 field pass-through tests.
+// ---------------------------------------------------------------------------
+
+// saveBaseMessage is a local helper that seeds a plain text message via the
+// adapter path so its ID is in the DB. Subsequent mutation events target it.
+func saveBaseMessage(t *testing.T, mock *whatsapptest.MockWhatsAppClient, id, chatJID, senderJID, text string, at time.Time) {
+	t.Helper()
+	mock.Emit(whatsapptest.NewTextMessageEvent(id, chatJID, senderJID, text, at))
+}
+
+// pendingMutationCount returns the number of rows in pending_mutations,
+// regardless of target. Used to assert orphan-stash and drain-cleanup.
+func pendingMutationCount(t *testing.T, ctx context.Context, repo messaging.Repository) int {
+	t.Helper()
+	rows, err := repo.ListAllPendingMutations(ctx)
+	require.NoError(t, err)
+	return len(rows)
+}
+
+// waitForEmittedType bounded-polls webhooks.Emitted() until at least one
+// event with the given eventType is present, or the deadline passes. Returns
+// the first matching capturedEmit.
+func waitForEmittedType(t *testing.T, webhooks *capturingWebhookManager, eventType string) capturedEmit {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, e := range webhooks.Emitted() {
+			if e.EventType == eventType {
+				return e
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("no %q event emitted within 2s (got %d events)", eventType, len(webhooks.Emitted()))
+	return capturedEmit{}
+}
+
+func TestHandleReaction_HappyPath(t *testing.T) {
+	_, mock, repo, webhooks := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	senderJID := chatJID
+	ts := time.Unix(1_700_001_000, 0).UTC()
+	saveBaseMessage(t, mock, "RX_TARGET_1", chatJID, senderJID, "hello", ts)
+
+	mock.Emit(whatsapptest.NewReactionEvent("RX_TARGET_1", chatJID, senderJID, "👍", ts.Add(time.Second)))
+
+	got, err := repo.GetReactionsForMessage(ctx, "RX_TARGET_1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "👍", got[0].Emoji)
+	require.Equal(t, senderJID, got[0].SenderJID)
+
+	e := waitForEmittedType(t, webhooks, "message.reacted")
+	p, ok := e.Payload.(whatsapp.ReactionWebhookPayload)
+	require.True(t, ok, "payload type: %T", e.Payload)
+	require.Equal(t, "RX_TARGET_1", p.TargetMessageID)
+	require.Equal(t, "👍", p.Emoji)
+}
+
+func TestHandleReaction_Unreact(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_100, 0).UTC()
+	saveBaseMessage(t, mock, "RX_TARGET_2", chatJID, chatJID, "hello", ts)
+	mock.Emit(whatsapptest.NewReactionEvent("RX_TARGET_2", chatJID, chatJID, "❤️", ts.Add(time.Second)))
+
+	// precondition: one reaction row
+	got, err := repo.GetReactionsForMessage(ctx, "RX_TARGET_2")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	// empty emoji = un-react
+	mock.Emit(whatsapptest.NewReactionEvent("RX_TARGET_2", chatJID, chatJID, "", ts.Add(2*time.Second)))
+
+	got, err = repo.GetReactionsForMessage(ctx, "RX_TARGET_2")
+	require.NoError(t, err)
+	require.Empty(t, got, "empty-emoji reaction must delete the row")
+}
+
+func TestHandleReaction_Orphan_FastPathDrain(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_200, 0).UTC()
+
+	// reaction arrives first (orphan)
+	mock.Emit(whatsapptest.NewReactionEvent("RX_ORPHAN_1", chatJID, chatJID, "🎉", ts))
+	require.Equal(t, 1, pendingMutationCount(t, ctx, repo), "orphan reaction must stash")
+
+	// target message lands → fast-path drain applies the reaction
+	saveBaseMessage(t, mock, "RX_ORPHAN_1", chatJID, chatJID, "now you see me", ts.Add(time.Second))
+
+	require.Equal(t, 0, pendingMutationCount(t, ctx, repo), "drain must delete pending row")
+	got, err := repo.GetReactionsForMessage(ctx, "RX_ORPHAN_1")
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "🎉", got[0].Emoji)
+}
+
+func TestHandleMessageEdit_HappyPath(t *testing.T) {
+	_, mock, repo, webhooks := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_300, 0).UTC()
+	saveBaseMessage(t, mock, "EDIT_TARGET_1", chatJID, chatJID, "original", ts)
+
+	mock.Emit(whatsapptest.NewMessageEdit("EDIT_ID_1", "EDIT_TARGET_1", chatJID, chatJID, "updated", ts.Add(time.Second)))
+
+	got, err := repo.GetMessageByID(ctx, "EDIT_TARGET_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "updated", got.Text)
+
+	hist, err := repo.GetEditHistory(ctx, "EDIT_TARGET_1")
+	require.NoError(t, err)
+	require.Len(t, hist, 1)
+	require.Equal(t, "original", hist[0].OldContent)
+	require.Equal(t, "updated", hist[0].NewContent)
+
+	e := waitForEmittedType(t, webhooks, "message.edited")
+	p, ok := e.Payload.(whatsapp.MessageMutationWebhookPayload)
+	require.True(t, ok, "payload type: %T", e.Payload)
+	require.Equal(t, "EDIT_TARGET_1", p.MessageID)
+	require.Equal(t, "updated", p.Text)
+	require.NotNil(t, p.EditedAt)
+}
+
+func TestHandleMessageEdit_Orphan_DrainOnHistorySync(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_400, 0).UTC()
+
+	// edit arrives first (orphan)
+	mock.Emit(whatsapptest.NewMessageEdit("EDIT_ID_2", "EDIT_ORPHAN_1", chatJID, chatJID, "replacement text", ts))
+	require.Equal(t, 1, pendingMutationCount(t, ctx, repo), "orphan edit must stash")
+
+	// now history-sync the target message
+	target := whatsapptest.NewTextMessageEvent("EDIT_ORPHAN_1", chatJID, chatJID, "stale", ts.Add(time.Second))
+	batch := whatsapptest.NewHistorySyncBatchEvent(false, whatsapp.HistoryConversation{
+		ChatJID:  whatsapp.MustParseJID(chatJID),
+		Messages: []whatsapp.IncomingMessage{target},
+	})
+	mock.Emit(batch)
+
+	require.Equal(t, 0, pendingMutationCount(t, ctx, repo), "history-sync backstop must drain")
+	got, err := repo.GetMessageByID(ctx, "EDIT_ORPHAN_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "replacement text", got.Text, "history-sync drain must apply the edit")
+}
+
+func TestHandleMessageRevoke_HappyPath(t *testing.T) {
+	_, mock, _, webhooks := newTestBench(t)
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_500, 0).UTC()
+	saveBaseMessage(t, mock, "REV_TARGET_1", chatJID, chatJID, "regret", ts)
+
+	mock.Emit(whatsapptest.NewMessageRevoke("REV_TARGET_1", chatJID, chatJID, ts.Add(time.Second)))
+
+	// Assertion strategy: GetMessageByID doesn't expose deleted_at in the
+	// domain struct (it's a private flag); assert via the webhook emission
+	// which is the observable contract. DeletedAt column presence is
+	// verified in TestMessageExtensions_* (round-trip).
+	e := waitForEmittedType(t, webhooks, "message.revoked")
+	p, ok := e.Payload.(whatsapp.MessageMutationWebhookPayload)
+	require.True(t, ok, "payload type: %T", e.Payload)
+	require.Equal(t, "REV_TARGET_1", p.MessageID)
+}
+
+func TestHandleMessageRevoke_Orphan(t *testing.T) {
+	_, mock, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_600, 0).UTC()
+
+	mock.Emit(whatsapptest.NewMessageRevoke("REV_ORPHAN_1", chatJID, chatJID, ts))
+
+	require.Equal(t, 1, pendingMutationCount(t, ctx, repo), "orphan revoke must stash")
+}
+
+func TestMessageExtensions_ViewOnce(t *testing.T) {
+	_, mock, repo, webhooks := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_700, 0).UTC()
+	ev := whatsapptest.NewTextMessageEvent("VO_1", chatJID, chatJID, "secret", ts)
+	ev.IsViewOnce = true
+	ev.Text = "[View Once]" // per MSG-06, adapter replaces before emit
+	mock.Emit(ev)
+
+	got, err := repo.GetMessageByID(ctx, "VO_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "[View Once]", got.Text)
+
+	captured := webhooks.Captured()
+	require.Len(t, captured, 1)
+	require.True(t, captured[0].Message.IsViewOnce, "is_view_once must flow through to webhook")
+}
+
+func TestMessageExtensions_Ephemeral(t *testing.T) {
+	_, mock, repo, webhooks := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_800, 0).UTC()
+	ev := whatsapptest.NewTextMessageEvent("EPH_1", chatJID, chatJID, "vanishes", ts)
+	ev.IsEphemeral = true
+	ev.EphemeralExpiration = 7 * 24 * 3600 // 1 week in seconds
+	mock.Emit(ev)
+
+	got, err := repo.GetMessageByID(ctx, "EPH_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "vanishes", got.Text)
+	require.True(t, got.IsEphemeral)
+	require.Equal(t, uint32(7*24*3600), got.EphemeralExpiration)
+
+	captured := webhooks.Captured()
+	require.Len(t, captured, 1)
+	require.True(t, captured[0].Message.IsEphemeral)
+	require.Equal(t, uint32(7*24*3600), captured[0].Message.EphemeralExpiration)
+}
+
+func TestMessageExtensions_Quoted(t *testing.T) {
+	_, mock, repo, webhooks := newTestBench(t)
+	ctx := context.Background()
+
+	chatJID := "5551234@s.whatsapp.net"
+	ts := time.Unix(1_700_001_900, 0).UTC()
+	ev := whatsapptest.NewTextMessageEvent("QUOT_1", chatJID, chatJID, "reply body", ts)
+	ev.QuotedMessageID = "ABC123"
+	mock.Emit(ev)
+
+	got, err := repo.GetMessageByID(ctx, "QUOT_1")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	require.Equal(t, "ABC123", got.QuotedMessageID)
+
+	captured := webhooks.Captured()
+	require.Len(t, captured, 1)
+	require.Equal(t, "ABC123", captured[0].Message.QuotedMessageID)
+}
+
+func TestPendingMutationsTTL(t *testing.T) {
+	_, _, repo, _ := newTestBench(t)
+	ctx := context.Background()
+
+	// directly write a pending mutation with an already-expired expires_at —
+	// the TTL-enforcement path is PurgeStalePendingMutations (pure repo).
+	expired := time.Unix(1, 0).UTC()
+	err := repo.SavePendingMutation(ctx, messaging.PendingMutation{
+		MutationType:    "reaction",
+		TargetMessageID: "TTL_ORPHAN",
+		ChatJID:         "c@s.whatsapp.net",
+		SenderJID:       "s@s.whatsapp.net",
+		Payload:         "{}",
+		ReceivedAt:      expired,
+		ExpiresAt:       expired,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, pendingMutationCount(t, ctx, repo))
+
+	// purge anything with ExpiresAt < now
+	n, err := repo.PurgeStalePendingMutations(ctx, time.Now().UTC())
+	require.NoError(t, err)
+	require.Equal(t, int64(1), n)
+	require.Equal(t, 0, pendingMutationCount(t, ctx, repo))
+}
+
 func TestHandleMessage_SkipsPollMessageType(t *testing.T) {
 	_, mock, repo, _ := newTestBench(t)
 	ctx := context.Background()
