@@ -8,7 +8,8 @@ func (c *Client) handleGroupInfo(chg GroupInfoChange) {
 		return
 	}
 
-	ctx := c.ctx
+	// Mint a correlation id at event ingress (D-5).
+	ctx := WithCorrelationID(c.ctx, newCorrelationID())
 	groupJID := c.normalizeJID(ctx, chg.JID).String()
 
 	chat := messaging.Chat{

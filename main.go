@@ -62,6 +62,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+
+	// Install the process-global slog handler BEFORE spawning any goroutine
+	// (Pitfall 5): slog.SetDefault is not safe to race against concurrent
+	// readers, and NewWebhookManager.Start(), the whatsmeow adapter, and the
+	// HTTP server below all spawn goroutines.
+	whatsapp.InitLogging(cfg.Log)
 	log.Print(cfg.Banner())
 
 	// API key: a missing value is intentionally non-fatal today (backward
