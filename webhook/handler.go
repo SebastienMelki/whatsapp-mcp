@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -51,12 +52,35 @@ func (h *Handler) ValidateAuth(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(authHeader), []byte(expectedAuth)) == 1
 }
 
-var (
-	// supportedEventTypes lists all valid event types
-	supportedEventTypes = map[string]bool{
-		"message": true,
+// knownEventTypes returns the set of accepted event_types filter strings:
+//   - every declared EventType constant (e.g. "message.received", "message.sent"),
+//   - every unique Category() of those constants (e.g. "message" — for prefix filters).
+//
+// Phase 5 expansions add new constants to events.go; this helper picks them up
+// automatically, replacing the previous hardcoded map that caused
+// registrations with full EventType values like "message.received" to be
+// wrongly rejected with HTTP 400.
+func knownEventTypes() map[string]bool {
+	constants := []EventType{EventMessageReceived, EventMessageSent}
+	out := make(map[string]bool, len(constants)*2)
+	for _, c := range constants {
+		out[string(c)] = true
+		out[c.Category()] = true
 	}
-)
+	return out
+}
+
+// sortedKeys returns the keys of m in deterministic alphabetical order.
+// Used to render the allow-list in validateEventTypes error messages so
+// operators see the valid options in a stable order.
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
 
 // CreateWebhookRequest represents a webhook creation request.
 type CreateWebhookRequest struct {
@@ -122,18 +146,24 @@ func validateURL(ctx context.Context, rawURL string) error {
 	return nil
 }
 
-// validateEventTypes checks if all event types are supported.
+// validateEventTypes checks if all event types are supported. The allow-list
+// is derived from the typed EventType constants in events.go via
+// knownEventTypes(), so it accepts both bare categories ("message") and full
+// EventType values ("message.received", "message.sent"). Unknown entries are
+// rejected with an error that echoes the rejected value and lists the full
+// allowed set in deterministic alphabetical order.
 func validateEventTypes(eventTypes []string) error {
 	if len(eventTypes) == 0 {
 		return nil // will use default
 	}
 
-	for _, eventType := range eventTypes {
-		if eventType == "" {
+	allowed := knownEventTypes()
+	for _, t := range eventTypes {
+		if t == "" {
 			return fmt.Errorf("empty event type is not allowed")
 		}
-		if !supportedEventTypes[eventType] {
-			return fmt.Errorf("unsupported event type: %s", eventType)
+		if !allowed[t] {
+			return fmt.Errorf("unsupported event_type %q: allowed values are %s", t, strings.Join(sortedKeys(allowed), ", "))
 		}
 	}
 
