@@ -119,6 +119,14 @@ func (c *Client) dispatch(evt Event) {
 		c.handleAppState(v)
 	case LabelEvent:
 		c.handleLabelEvent(v)
+	case BlocklistUpdate:
+		c.handleBlocklist(v)
+	case IdentityChange:
+		c.handleIdentity(v)
+	case PrivacySettingsChange:
+		c.handlePrivacy(v)
+	case NewsletterEvent:
+		c.handleNewsletter(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:

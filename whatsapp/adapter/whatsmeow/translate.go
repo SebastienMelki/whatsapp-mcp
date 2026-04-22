@@ -215,6 +215,88 @@ func (a *Adapter) rawEventHandler(raw any) {
 		a.emit(whatsapp.LabelEvent{LabelID: v.LabelID, ChatJID: wrapJID(v.JID), MessageID: v.MessageID, Timestamp: v.Timestamp, Action: action})
 		return
 
+	// ---- Blocklist (EVENT-07). One domain emission per whatsmeow event; the
+	// Changes slice carries per-JID block/unblock transitions verbatim.
+	case *events.Blocklist:
+		changes := make([]whatsapp.BlocklistChange, 0, len(v.Changes))
+		for _, c := range v.Changes {
+			changes = append(changes, whatsapp.BlocklistChange{
+				JID:    wrapJID(c.JID),
+				Action: string(c.Action),
+			})
+		}
+		a.emit(whatsapp.BlocklistUpdate{Timestamp: time.Now().UTC(), Changes: changes})
+		return
+
+	// ---- Identity + Privacy (EVENT-08). *events.IdentityChange already carries
+	// its own timestamp; *events.PrivacySettings does not, so we mint emit-time
+	// UTC to keep the domain contract uniform.
+	case *events.IdentityChange:
+		a.emit(whatsapp.IdentityChange{
+			JID:       wrapJID(v.JID),
+			Timestamp: v.Timestamp,
+			Implicit:  v.Implicit,
+		})
+		return
+	case *events.PrivacySettings:
+		changed := map[string]string{}
+		if v.GroupAddChanged {
+			changed["group_add"] = string(v.NewSettings.GroupAdd)
+		}
+		if v.LastSeenChanged {
+			changed["last_seen"] = string(v.NewSettings.LastSeen)
+		}
+		if v.StatusChanged {
+			changed["status"] = string(v.NewSettings.Status)
+		}
+		if v.ProfileChanged {
+			changed["profile"] = string(v.NewSettings.Profile)
+		}
+		if v.ReadReceiptsChanged {
+			changed["read_receipts"] = string(v.NewSettings.ReadReceipts)
+		}
+		if v.OnlineChanged {
+			changed["online"] = string(v.NewSettings.Online)
+		}
+		if v.CallAddChanged {
+			changed["call_add"] = string(v.NewSettings.CallAdd)
+		}
+		a.emit(whatsapp.PrivacySettingsChange{Timestamp: time.Now().UTC(), Changed: changed})
+		return
+
+	// ---- Newsletter (EVENT-09, D-09 stub-and-route). Four whatsmeow sub-events
+	// collapse onto a single NewsletterEvent whose EventKind discriminator carries
+	// the original sub-event kind. T-05-20: EventKind values come from this closed
+	// set only — no consumer input.
+	case *events.NewsletterJoin:
+		a.emit(whatsapp.NewsletterEvent{
+			NewsletterJID: wrapJID(v.ID),
+			Timestamp:     time.Now().UTC(),
+			EventKind:     "join",
+		})
+		return
+	case *events.NewsletterLeave:
+		a.emit(whatsapp.NewsletterEvent{
+			NewsletterJID: wrapJID(v.ID),
+			Timestamp:     time.Now().UTC(),
+			EventKind:     "leave",
+		})
+		return
+	case *events.NewsletterMuteChange:
+		a.emit(whatsapp.NewsletterEvent{
+			NewsletterJID: wrapJID(v.ID),
+			Timestamp:     time.Now().UTC(),
+			EventKind:     "mute_change",
+		})
+		return
+	case *events.NewsletterLiveUpdate:
+		a.emit(whatsapp.NewsletterEvent{
+			NewsletterJID: wrapJID(v.JID),
+			Timestamp:     v.Time,
+			EventKind:     "live_update",
+		})
+		return
+
 	default:
 		// unhandled whatsmeow event — intentional no-op for Phase 3.
 		return
