@@ -78,9 +78,11 @@ func TestDelivery_RefusesBlockedHost(t *testing.T) {
 	assert.False(t, reached.Load(), "sentinel server must not receive any request")
 }
 
-// TestDelivery_AllowsPrivateWhenFlagSet verifies the WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS
-// escape hatch: with the env flag true, NewWebhookManager constructs a client
-// that will dial 127.0.0.1. An httptest.Server on loopback receives the POST.
+// TestDelivery_AllowsPrivateWhenFlagSet verifies the AllowPrivateTargets
+// escape hatch: with cfg.AllowPrivateTargets=true, NewWebhookManager
+// constructs a client that will dial 127.0.0.1. An httptest.Server on
+// loopback receives the POST. (Plan 04-06 migrated the flag off
+// WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS into config.WebhookConfig.)
 func TestDelivery_AllowsPrivateWhenFlagSet(t *testing.T) {
 	var reached atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -89,14 +91,13 @@ func TestDelivery_AllowsPrivateWhenFlagSet(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	t.Setenv("WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS", "true")
-
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 10,
-		MaxRetries:        1,
-		RetryBackoff:      []time.Duration{10 * time.Millisecond},
-		DeliveryTimeout:   2 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   10,
+		MaxRetries:          1,
+		RetryBackoff:        []time.Duration{10 * time.Millisecond},
+		DeliveryTimeout:     2 * time.Second,
+		AllowPrivateTargets: true, // escape hatch under test
 	}
 
 	repo := newInMemoryWebhookStore(t)

@@ -34,6 +34,7 @@ import (
 	"syscall"
 	"time"
 
+	"whatsapp-mcp/config"
 	"whatsapp-mcp/mcp"
 	"whatsapp-mcp/paths"
 	"whatsapp-mcp/storage"
@@ -43,7 +44,6 @@ import (
 	"whatsapp-mcp/whatsapp"
 	whatsmeowadapter "whatsapp-mcp/whatsapp/adapter/whatsmeow"
 
-	"github.com/joho/godotenv"
 	"github.com/mark3labs/mcp-go/server"
 	"github.com/mdp/qrterminal/v3"
 	"github.com/skip2/go-qrcode"
@@ -55,36 +55,30 @@ import (
 // TODO: move and improve api/mcp endpoints registration
 
 func main() {
-	// load .env file
-	if err := godotenv.Load(); err != nil {
-		log.Println("Warning: .env file not found, using environment variables only")
+	// Load typed configuration. config.Load() handles .env, env vars, and
+	// fail-fast validation in one place (plan 04-06, D-6). Callers receive
+	// typed sub-structs instead of os.Getenv sprinkled through main.
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatal(err)
 	}
+	log.Print(cfg.Banner())
 
-	// get API key from environment
-	apiKey := os.Getenv("MCP_API_KEY")
+	// API key: a missing value is intentionally non-fatal today (backward
+	// compatible with pre-04-06 behaviour) but logged loudly.
+	apiKey := cfg.MCP.APIKey
 	if apiKey == "" {
 		log.Println("Warning: MCP_API_KEY not set, using default (insecure!)")
 		apiKey = "change-me-in-production"
 	}
 
-	// get HTTP port from environment
-	httpPort := os.Getenv("MCP_PORT")
-	if httpPort == "" {
-		httpPort = "8080"
-	}
+	httpPort := cfg.MCP.Port
 
-	// get log level from environment
-	logLevel := os.Getenv("LOG_LEVEL")
-	if logLevel == "" {
-		logLevel = "INFO"
-	}
+	// Legacy log level env (informational only until slog migration lands in 04-07).
+	logLevel := cfg.Log.Level
 	log.Printf("Log level: %s", logLevel)
 
-	// get timezone from environment
-	timezoneName := os.Getenv("TIMEZONE")
-	if timezoneName == "" {
-		timezoneName = "UTC"
-	}
+	timezoneName := cfg.WhatsApp.Timezone
 	timezone, err := time.LoadLocation(timezoneName)
 	if err != nil {
 		log.Printf("Warning: Invalid timezone '%s', using UTC: %v", timezoneName, err)
@@ -110,8 +104,9 @@ func main() {
 	whRepo := webhooks.NewRepository(db)
 	log.Println("Webhook storage initialized")
 
-	// initialize webhook system
-	webhookConfig := webhook.LoadConfig()
+	// initialize webhook system — cfg.Webhook is the config.WebhookConfig
+	// sub-struct loaded above (single source of truth, plan 04-06).
+	webhookConfig := &cfg.Webhook
 	webhookLogger := log.New(os.Stdout, "[WEBHOOK] ", log.LstdFlags)
 	webhookManager := webhook.NewWebhookManager(whRepo, webhookConfig, webhookLogger)
 
