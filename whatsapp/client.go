@@ -42,6 +42,16 @@ type Client struct {
 
 	historySyncChans map[string]chan bool // tracks pending sync requests by chat JID
 	historySyncMux   sync.Mutex           // protects the map
+
+	// Connection-lifecycle state surfaced to MCP callers (EVENT-04, EVENT-10).
+	// Maintained by handleConnection; read via ConnectionState(). connMu guards
+	// both lastConnectionState and lastConnectionTempBan.
+	connMu                sync.Mutex
+	lastConnectionState   string
+	lastConnectionTempBan struct {
+		Code    int
+		Expires time.Time
+	}
 }
 
 // NewClient constructs the domain orchestrator from an already-built adapter
@@ -127,6 +137,8 @@ func (c *Client) dispatch(evt Event) {
 		c.handlePrivacy(v)
 	case NewsletterEvent:
 		c.handleNewsletter(v)
+	case ConnectionEvent:
+		c.handleConnection(v)
 	case Connected:
 		c.log.Infof("Connected to WhatsApp (JID: %s)", v.SelfJID)
 	case Disconnected:
@@ -328,6 +340,18 @@ func (c *Client) GetMyInfo(ctx context.Context) (*MyInfo, error) {
 		PictureURL:   pictureURL,
 		BusinessName: businessName,
 	}, nil
+}
+
+// ConnectionState returns the most recent connection-lifecycle kind observed
+// by handleConnection (EVENT-04), along with the ban code and expiry set when
+// Kind == "temp_banned" (EVENT-10). Callers (MCP surface) use this to expose
+// connection degradation without subscribing to the webhook stream. The
+// returned (banCode, banExpires) are zero values unless the last observed
+// Kind was "temp_banned".
+func (c *Client) ConnectionState() (kind string, banCode int, banExpires time.Time) {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	return c.lastConnectionState, c.lastConnectionTempBan.Code, c.lastConnectionTempBan.Expires
 }
 
 // getEnabledTypes returns a list of enabled media types for logging.

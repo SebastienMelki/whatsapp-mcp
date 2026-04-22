@@ -87,14 +87,68 @@ func (a *Adapter) rawEventHandler(raw any) {
 		if a.wa.Store.ID != nil {
 			selfJID = wrapJID(a.wa.Store.ID.ToNonAD())
 		}
-		evt = whatsapp.Connected{SelfJID: selfJID}
+		// EVENT-04: primary lifecycle emission flows through ConnectionEvent;
+		// the legacy Connected variant stays emitted for the Phase-3 log-only
+		// dispatch path in client.go.
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "connected", SelfJID: selfJID})
+		a.emit(whatsapp.Connected{SelfJID: selfJID})
+		return
 	case *events.Disconnected:
-		evt = whatsapp.Disconnected{}
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "disconnected"})
+		a.emit(whatsapp.Disconnected{})
+		return
 	case *events.QR:
 		// D-06 completeness — the actual QR bytes flow through GetQRChannel.
 		evt = whatsapp.QRCode{}
 	case *events.PairSuccess:
-		evt = whatsapp.PairSuccess{}
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "paired"})
+		a.emit(whatsapp.PairSuccess{})
+		return
+	case *events.LoggedOut:
+		a.emit(whatsapp.ConnectionEvent{
+			Timestamp: time.Now().UTC(),
+			Kind:      "logged_out",
+			Reason:    v.Reason.String(),
+		})
+		return
+	case *events.TemporaryBan:
+		// EVENT-10: surface BanCode + BanExpires so MCP can expose degradation.
+		a.emit(whatsapp.ConnectionEvent{
+			Timestamp:  time.Now().UTC(),
+			Kind:       "temp_banned",
+			BanCode:    int(v.Code),
+			BanExpires: time.Now().UTC().Add(v.Expire),
+		})
+		return
+	case *events.StreamReplaced:
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "stream_replaced"})
+		return
+	case *events.StreamError:
+		a.emit(whatsapp.ConnectionEvent{
+			Timestamp: time.Now().UTC(),
+			Kind:      "stream_error",
+			Reason:    v.Code,
+		})
+		return
+	case *events.ConnectFailure:
+		a.emit(whatsapp.ConnectionEvent{
+			Timestamp: time.Now().UTC(),
+			Kind:      "connect_failure",
+			Reason:    v.Reason.String(),
+		})
+		return
+	case *events.KeepAliveTimeout:
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "keepalive_timeout"})
+		return
+	case *events.KeepAliveRestored:
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "keepalive_restored"})
+		return
+	case *events.ClientOutdated:
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "client_outdated"})
+		return
+	case *events.ManualLoginReconnect:
+		a.emit(whatsapp.ConnectionEvent{Timestamp: time.Now().UTC(), Kind: "manual_reconnect_needed"})
+		return
 	case *events.Receipt:
 		evt = translateReceipt(v)
 		if evt == nil {
