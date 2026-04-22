@@ -182,10 +182,14 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		if waClient.IsLoggedIn() {
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte("OK"))
+			if _, err := w.Write([]byte("OK")); err != nil {
+				log.Printf("health check write: %v", err)
+			}
 		} else {
 			w.WriteHeader(http.StatusServiceUnavailable)
-			w.Write([]byte("WhatsApp not connected"))
+			if _, err := w.Write([]byte("WhatsApp not connected")); err != nil {
+				log.Printf("health check write: %v", err)
+			}
 		}
 	})
 
@@ -202,7 +206,9 @@ func main() {
 
 		if providedKey != apiKey {
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte("Unauthorized: Invalid API key"))
+			if _, err := w.Write([]byte("Unauthorized: Invalid API key")); err != nil {
+				log.Printf("unauthorized response write: %v", err)
+			}
 			return
 		}
 
