@@ -72,3 +72,95 @@ func TestEventType_Constants(t *testing.T) {
 func TestEventType_IsNamedType(t *testing.T) {
 	assert.Equal(t, "EventType", reflect.TypeOf(EventType("")).Name())
 }
+
+// TestEventType_Phase5Constants pins every Phase 5 EventType constant to its
+// expected category prefix. The test doubles as the canonical enumeration of
+// the new taxonomy: adding a constant without adding it here is a review
+// signal that the exhaustive linter may not be covering the new case.
+func TestEventType_Phase5Constants(t *testing.T) {
+	tests := []struct {
+		name         string
+		got          EventType
+		wantCategory string
+	}{
+		// message.*
+		{"EventMessageEdited", EventMessageEdited, "message"},
+		{"EventMessageRevoked", EventMessageRevoked, "message"},
+		{"EventMessageReacted", EventMessageReacted, "message"},
+		// receipt.*
+		{"EventReceiptDelivered", EventReceiptDelivered, "receipt"},
+		{"EventReceiptRead", EventReceiptRead, "receipt"},
+		{"EventReceiptPlayed", EventReceiptPlayed, "receipt"},
+		// presence.*
+		{"EventPresenceOnline", EventPresenceOnline, "presence"},
+		{"EventPresenceOffline", EventPresenceOffline, "presence"},
+		{"EventPresenceTyping", EventPresenceTyping, "presence"},
+		// group.*
+		{"EventGroupMemberAdded", EventGroupMemberAdded, "group"},
+		{"EventGroupMemberRemoved", EventGroupMemberRemoved, "group"},
+		{"EventGroupPromoted", EventGroupPromoted, "group"},
+		{"EventGroupDemoted", EventGroupDemoted, "group"},
+		{"EventGroupSubjectChanged", EventGroupSubjectChanged, "group"},
+		{"EventGroupDescriptionChanged", EventGroupDescriptionChanged, "group"},
+		{"EventGroupPictureChanged", EventGroupPictureChanged, "group"},
+		{"EventGroupAnnounceChanged", EventGroupAnnounceChanged, "group"},
+		{"EventGroupLocked", EventGroupLocked, "group"},
+		{"EventGroupUnlocked", EventGroupUnlocked, "group"},
+		{"EventGroupJoined", EventGroupJoined, "group"},
+		{"EventGroupLeft", EventGroupLeft, "group"},
+		// call.*
+		{"EventCallOffer", EventCallOffer, "call"},
+		{"EventCallAccept", EventCallAccept, "call"},
+		{"EventCallTerminate", EventCallTerminate, "call"},
+		{"EventCallReject", EventCallReject, "call"},
+		{"EventCallOfferNotice", EventCallOfferNotice, "call"},
+		{"EventCallRelayLatency", EventCallRelayLatency, "call"},
+		// chat.*
+		{"EventChatPinned", EventChatPinned, "chat"},
+		{"EventChatUnpinned", EventChatUnpinned, "chat"},
+		{"EventChatArchived", EventChatArchived, "chat"},
+		{"EventChatUnarchived", EventChatUnarchived, "chat"},
+		{"EventChatMuted", EventChatMuted, "chat"},
+		{"EventChatUnmuted", EventChatUnmuted, "chat"},
+		{"EventChatStarred", EventChatStarred, "chat"},
+		{"EventChatUnstarred", EventChatUnstarred, "chat"},
+		{"EventChatDeleted", EventChatDeleted, "chat"},
+		{"EventChatReadAll", EventChatReadAll, "chat"},
+		{"EventChatUnreadAll", EventChatUnreadAll, "chat"},
+		// label.*
+		{"EventLabelAssociated", EventLabelAssociated, "label"},
+		{"EventLabelDisassociated", EventLabelDisassociated, "label"},
+		{"EventLabelEdited", EventLabelEdited, "label"},
+		// connection.*
+		{"EventConnectionConnected", EventConnectionConnected, "connection"},
+		{"EventConnectionDisconnected", EventConnectionDisconnected, "connection"},
+		{"EventConnectionLoggedOut", EventConnectionLoggedOut, "connection"},
+		{"EventConnectionTempBanned", EventConnectionTempBanned, "connection"},
+		{"EventConnectionStreamReplaced", EventConnectionStreamReplaced, "connection"},
+		{"EventConnectionStreamError", EventConnectionStreamError, "connection"},
+		{"EventConnectionConnectFailure", EventConnectionConnectFailure, "connection"},
+		{"EventConnectionKeepaliveTimeout", EventConnectionKeepaliveTimeout, "connection"},
+		{"EventConnectionKeepaliveRestored", EventConnectionKeepaliveRestored, "connection"},
+		{"EventConnectionClientOutdated", EventConnectionClientOutdated, "connection"},
+		{"EventConnectionPaired", EventConnectionPaired, "connection"},
+		{"EventConnectionManualReconnect", EventConnectionManualReconnect, "connection"},
+		// account.*
+		{"EventAccountIdentityChanged", EventAccountIdentityChanged, "account"},
+		{"EventAccountPrivacyUpdated", EventAccountPrivacyUpdated, "account"},
+		// blocklist.*
+		{"EventBlocklistUpdated", EventBlocklistUpdated, "blocklist"},
+		// poll.*
+		{"EventPollCreated", EventPollCreated, "poll"},
+		{"EventPollVoted", EventPollVoted, "poll"},
+		// newsletter.*
+		{"EventNewsletterReceived", EventNewsletterReceived, "newsletter"},
+	}
+	// Count assertion pins the total Phase 5 constant count. Incrementing
+	// requires updating this test alongside webhook/events.go.
+	assert.Len(t, tests, 59, "Phase 5 adds 59 new EventType constants (plus the 2 pre-existing message.* ones)")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.wantCategory, tc.got.Category())
+		})
+	}
+}
