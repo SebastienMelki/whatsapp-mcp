@@ -238,35 +238,17 @@ func (a *Adapter) parseHistoryMessage(
 			pushName = pushNameMap[info.Sender.String()]
 		}
 
-		text := extractText(msg.GetMessage())
+		msg := msg.GetMessage()
+		if msg == nil {
+			a.log.Debugf("Skipping nil message in history")
+			return nil
+		}
+		text := extractText(msg)
 		if text == "" {
-			message := msg.GetMessage()
-			if message == nil {
-				a.log.Debugf("Skipping nil message in history")
-				return nil
-			}
-			// Inline media-label ladder — preserved verbatim from the domain copy.
-			// Plan 06 (D-13) collapses this block to the shared labeler helper.
-			if message.GetImageMessage() != nil {
-				text = "[Image]"
-			} else if message.GetVideoMessage() != nil {
-				text = "[Video]"
-			} else if message.GetAudioMessage() != nil {
-				text = "[Audio]"
-			} else if message.GetDocumentMessage() != nil {
-				text = "[Document]"
-			} else if message.GetStickerMessage() != nil {
-				text = "[Sticker]"
-			} else if message.GetContactMessage() != nil || message.GetContactsArrayMessage() != nil {
-				text = "[Contact]"
-			} else if message.GetLocationMessage() != nil || message.GetLiveLocationMessage() != nil {
-				text = "[Location]"
-			} else if message.GetReactionMessage() != nil || message.GetEncReactionMessage() != nil {
-				text = "[Reaction]"
-			} else if message.GetProtocolMessage() != nil {
-				text = "[Protocol]"
+			if label := messageLabel(msg); label != "" {
+				text = label
 			} else {
-				a.log.Warnf("unknown message type in history: %v", message)
+				a.log.Warnf("unknown message type: %v", msg)
 				text = "[Unknown message type]"
 			}
 		}
@@ -274,14 +256,14 @@ func (a *Adapter) parseHistoryMessage(
 		return &whatsapp.IncomingMessage{
 			ID:          info.ID,
 			Text:        text,
-			MessageType: getMessageType(msg.GetMessage(), a.log),
+			MessageType: getMessageType(msg, a.log),
 			PushName:    pushName,
 			ChatJID:     wrapJID(chatJID),
 			SenderJID:   wrapJID(info.Sender),
 			Timestamp:   info.Timestamp,
 			IsFromMe:    info.IsFromMe,
 			IsGroup:     chatJID.Server == types.GroupServer,
-			Media:       extractMediaRef(msg.GetMessage(), info.ID),
+			Media:       extractMediaRef(msg, info.ID),
 		}
 	}
 
