@@ -41,6 +41,7 @@ import (
 	"whatsapp-mcp/storage/webhooks"
 	"whatsapp-mcp/webhook"
 	"whatsapp-mcp/whatsapp"
+	whatsmeowadapter "whatsapp-mcp/whatsapp/adapter/whatsmeow"
 
 	"github.com/joho/godotenv"
 	"github.com/mark3labs/mcp-go/server"
@@ -137,8 +138,20 @@ func main() {
 	webhookManager.Start()
 	log.Println("Webhook manager started")
 
-	// initialize WhatsApp client
-	waClient, err := whatsapp.NewClient(msgRepo, webhookManager, logLevel)
+	// initialize WhatsApp adapter (owns the whatsmeow dependency)
+	adapter, err := whatsmeowadapter.New(whatsmeowadapter.Config{
+		LogLevel: logLevel,
+		DataDir:  paths.WhatsAppAuthDBPath,
+		LogPath:  paths.WhatsAppLogPath,
+	})
+	if err != nil {
+		log.Fatal("Failed to initialize WhatsApp adapter:", err)
+	}
+	log.Println("WhatsApp adapter initialized")
+
+	// initialize WhatsApp client (thin domain orchestrator over the adapter)
+	mediaConfig := whatsapp.LoadMediaConfig()
+	waClient, err := whatsapp.NewClient(adapter, msgRepo, webhookManager, mediaConfig, adapter.Logger())
 	if err != nil {
 		log.Fatal("Failed to create WhatsApp client:", err)
 	}
