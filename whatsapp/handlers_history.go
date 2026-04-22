@@ -20,8 +20,10 @@ func (c *Client) handleHistorySync(batch HistorySyncBatch) {
 	}
 
 	// use c.ctx throughout history sync — it's a background operation that must
-	// stop when the client shuts down (T-02-05-02 mitigation)
-	ctx := c.ctx
+	// stop when the client shuts down (T-02-05-02 mitigation). Mint a
+	// correlation id at ingress (D-5) so every log line for this batch shares
+	// a traceable identifier.
+	ctx := WithCorrelationID(c.ctx, newCorrelationID())
 
 	pushNameMap, err := c.msgRepo.LoadAllPushNames(ctx)
 	if err != nil {

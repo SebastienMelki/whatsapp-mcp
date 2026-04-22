@@ -13,7 +13,10 @@ import (
 // populated msg.Text (including the [Image]/[Video]/... label fallback via
 // messageLabel). msg.Media is non-nil when the message carries downloadable media.
 func (c *Client) handleMessage(msg IncomingMessage) {
-	ctx := c.ctx // use client lifecycle ctx — handler is invoked from the adapter
+	// Mint a correlation id at event ingress (D-5) and attach it to the
+	// lifecycle ctx so every downstream webhook delivery log line carries
+	// the same correlation_id attribute.
+	ctx := WithCorrelationID(c.ctx, newCorrelationID())
 
 	c.log.Debugf("Received message: %s from %s in %s",
 		msg.ID, msg.SenderJID, msg.ChatJID)
