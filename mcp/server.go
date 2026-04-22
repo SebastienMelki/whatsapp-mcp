@@ -4,7 +4,7 @@ import (
 	"log"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 	"whatsapp-mcp/whatsapp"
 
 	"github.com/mark3labs/mcp-go/server"
@@ -12,16 +12,15 @@ import (
 
 // MCPServer represents an MCP server instance for WhatsApp integration.
 type MCPServer struct {
-	server     *server.MCPServer
-	wa         *whatsapp.Client
-	store      *storage.MessageStore
-	mediaStore *storage.MediaStore
-	log        *log.Logger
-	timezone   *time.Location
+	server   *server.MCPServer
+	wa       *whatsapp.Client
+	msgRepo  messaging.Repository
+	log      *log.Logger
+	timezone *time.Location
 }
 
-// NewMCPServer creates a new MCP server with the provided WhatsApp client and storage.
-func NewMCPServer(wa *whatsapp.Client, store *storage.MessageStore, mediaStore *storage.MediaStore, timezone *time.Location) *MCPServer {
+// NewMCPServer creates a new MCP server with the provided WhatsApp client and messaging repository.
+func NewMCPServer(wa *whatsapp.Client, msgRepo messaging.Repository, timezone *time.Location) *MCPServer {
 	s := server.NewMCPServer(
 		"WhatsApp MCP",
 		"1.0.0",
@@ -39,12 +38,11 @@ Use prompts for common workflows or resources for detailed guides.`),
 	)
 
 	m := &MCPServer{
-		server:     s,
-		wa:         wa,
-		store:      store,
-		mediaStore: mediaStore,
-		log:        log.Default(),
-		timezone:   timezone,
+		server:   s,
+		wa:       wa,
+		msgRepo:  msgRepo,
+		log:      log.Default(),
+		timezone: timezone,
 	}
 
 	// register all capabilities

@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
 // getDisplayName returns the best available name for a chat
 // Priority: ContactName > PushName > JID
-func getDisplayName(chat storage.Chat) string {
+func getDisplayName(chat messaging.Chat) string {
 	if chat.ContactName != "" {
 		return chat.ContactName
 	}
@@ -25,7 +25,7 @@ func getDisplayName(chat storage.Chat) string {
 
 // getSenderDisplayName returns the best available name for a message sender
 // Priority: ContactName > PushName > JID
-func getSenderDisplayName(msg storage.MessageWithNames) string {
+func getSenderDisplayName(msg messaging.MessageWithNames) string {
 	if msg.SenderContactName != "" {
 		return msg.SenderContactName
 	}
@@ -118,7 +118,7 @@ func (m *MCPServer) handleListChats(ctx context.Context, request mcp.CallToolReq
 	}
 
 	// query database
-	chats, err := m.store.ListChats(int(limit))
+	chats, err := m.msgRepo.ListChats(ctx, int(limit))
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to list chats: %v", err)), nil
 	}
@@ -190,11 +190,12 @@ func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallT
 	senderJID := request.GetString("from", "")
 
 	// query database
-	var messages []storage.MessageWithNames
+	var messages []messaging.MessageWithNames
 
 	if beforeTime != nil || afterTime != nil || senderJID != "" {
 		// use new filtered method
-		messages, err = m.store.GetChatMessagesWithNamesFiltered(
+		messages, err = m.msgRepo.GetChatMessagesWithNamesFiltered(
+			ctx,
 			chatJID,
 			int(limit),
 			beforeTime,
@@ -204,7 +205,7 @@ func (m *MCPServer) handleGetChatMessages(ctx context.Context, request mcp.CallT
 	} else {
 		// backward compatibility: use offset if no timestamp filters
 		offset := request.GetFloat("offset", 0.0)
-		messages, err = m.store.GetChatMessagesWithNames(chatJID, int(limit), int(offset))
+		messages, err = m.msgRepo.GetChatMessagesWithNames(ctx, chatJID, int(limit), int(offset))
 	}
 
 	if err != nil {
@@ -300,7 +301,7 @@ func (m *MCPServer) handleSearchMessages(ctx context.Context, request mcp.CallTo
 	useGlob := detectPatternType(query)
 
 	// search database
-	messages, err := m.store.SearchMessagesWithNamesFiltered(query, useGlob, senderJID, int(limit))
+	messages, err := m.msgRepo.SearchMessagesWithNamesFiltered(ctx, query, useGlob, senderJID, int(limit))
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("search failed: %v", err)), nil
 	}
@@ -379,7 +380,7 @@ func (m *MCPServer) handleFindChat(ctx context.Context, request mcp.CallToolRequ
 	useGlob := detectPatternType(search)
 
 	// search chats in database
-	chats, err := m.store.SearchChatsFiltered(search, useGlob, 100)
+	chats, err := m.msgRepo.SearchChatsFiltered(ctx, search, useGlob, 100)
 	if err != nil {
 		return mcp.NewToolResultError(fmt.Sprintf("failed to search chats: %v", err)), nil
 	}
@@ -477,7 +478,16 @@ func (m *MCPServer) handleLoadMoreMessages(ctx context.Context, request mcp.Call
 		// format messages (oldest first, like get_chat_messages)
 		for i := len(messages) - 1; i >= 0; i-- {
 			msg := messages[i]
-			sender := getSenderDisplayName(msg)
+			// Inline display-name logic: whatsapp.Client.RequestHistorySync still returns
+			// storage.MessageWithNames until Plan 05 migrates whatsapp/. Field names are
+			// identical to messaging.MessageWithNames per D-12; inlined here to avoid type mismatch.
+			sender := msg.SenderContactName
+			if sender == "" {
+				sender = msg.SenderPushName
+			}
+			if sender == "" {
+				sender = msg.SenderJID
+			}
 
 			direction := "←"
 			if msg.IsFromMe {

@@ -891,7 +891,7 @@ func (m *MCPServer) handleMediaResource(ctx context.Context, req mcp.ReadResourc
 	}
 
 	// get media metadata
-	meta, err := m.mediaStore.GetMediaMetadata(messageID)
+	meta, err := m.msgRepo.GetMediaMetadata(ctx, messageID)
 	if err != nil || meta == nil {
 		return nil, fmt.Errorf("media not found for message: %s", messageID)
 	}
