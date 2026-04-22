@@ -2,7 +2,7 @@
 # Mirrors CI commands so `make <target>` locally == CI step.
 # GNU Make 3.81 compatible (macOS default) — no .ONESHELL:, no 4.x-only features.
 
-.PHONY: build test lint lint-full run fmt vet tidy migrate schema generate help
+.PHONY: build test lint lint-full run fmt vet tidy migrate generate help
 
 BINARY := whatsapp-mcp
 GO ?= go
@@ -18,8 +18,7 @@ help:
 	@echo "  vet         Run go vet"
 	@echo "  tidy        Run go mod tidy"
 	@echo "  migrate     Run migration CLI (cmd/migrate)"
-	@echo "  schema      [Phase 2 stub] Derive schema.sql from applied migrations"
-	@echo "  generate    [Phase 2 stub] Run sqlc generate"
+	@echo "  generate    Run sqlc across all domain configs"
 
 # INFRA-02 required targets
 
@@ -50,12 +49,11 @@ tidy:
 migrate:
 	$(GO) run ./cmd/migrate
 
-# STUB — Phase 1 only; Phase 2 (STORAGE-03) replaces with real sqlc schema derivation
-schema:
-	@echo "stub: 'make schema' will be implemented in Phase 2 (STORAGE-03)"
-	@exit 0
-
-# STUB — Phase 1 only; Phase 2 (STORAGE-02) replaces with real sqlc generate
+# Runs sqlc across both domain configs. Requires sqlc CLI in PATH:
+#   go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.0
 generate:
-	@echo "stub: 'make generate' will be implemented in Phase 2 (STORAGE-02)"
-	@exit 0
+	@for domain in messaging webhooks; do \
+		echo "Generating sqlc code for $$domain..."; \
+		sqlc generate -f storage/$$domain/sql/sqlc.yaml || exit 1; \
+	done
+	@echo "sqlc generation complete"
