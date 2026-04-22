@@ -1,6 +1,7 @@
 package webhook
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -64,6 +65,13 @@ type CreateWebhookRequest struct {
 	EventTypes []string `json:"event_types"`
 }
 
+// logWebhookSecretCleared logs a warning when a webhook's HMAC secret is cleared via API.
+// No user-controlled data is interpolated into the log message (gosec G706 mitigation):
+// the call site is responsible for emitting the webhook ID separately if needed.
+func logWebhookSecretCleared() {
+	log.Print("Warning: a webhook secret was cleared via API; HMAC signing is now disabled for that webhook")
+}
+
 // validateURL checks if the URL is valid and not targeting private/internal networks (SSRF prevention).
 //
 // Note: this performs a best-effort pre-registration check by resolving the
@@ -71,7 +79,7 @@ type CreateWebhookRequest struct {
 // DNS rebinding remains a residual risk even with pre-validation; for
 // production hardening, enforce the same check at delivery time in
 // deliverWebhook or use a dedicated egress proxy.
-func validateURL(rawURL string) error {
+func validateURL(ctx context.Context, rawURL string) error {
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
 		return err
@@ -95,7 +103,7 @@ func validateURL(rawURL string) error {
 		return fmt.Errorf("URL targets a reserved host: %s", hostname)
 	}
 
-	addrs, err := net.LookupHost(hostname)
+	addrs, err := net.DefaultResolver.LookupHost(ctx, hostname)
 	if err != nil {
 		// Treat unresolvable hosts as invalid.
 		return fmt.Errorf("cannot resolve host %q: %w", hostname, err)
@@ -159,7 +167,7 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate URL format and prevent SSRF
-	if err := validateURL(req.URL); err != nil {
+	if err := validateURL(ctx, req.URL); err != nil {
 		errorResponse(w, "Invalid URL: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -324,7 +332,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 	// Validate URL if provided
 	if req.URL != nil {
-		if err := validateURL(*req.URL); err != nil {
+		if err := validateURL(ctx, *req.URL); err != nil {
 			errorResponse(w, "Invalid URL: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -348,7 +356,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 		if wh.Secret != "" && *req.Secret == "" {
 			// Surface the intentional-but-surprising behavior documented above;
 			// a deployed webhook is silently losing its signing key otherwise.
-			log.Printf("Warning: webhook %s secret cleared via API; HMAC signing is now disabled", webhookID)
+			logWebhookSecretCleared()
 		}
 		wh.Secret = *req.Secret
 	}
