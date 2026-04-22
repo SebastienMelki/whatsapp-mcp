@@ -67,6 +67,14 @@ func (a *Adapter) rawEventHandler(raw any) {
 		if evt == nil {
 			return // silently drop sender/retry/server-error/inactive/peer_msg/hist_sync
 		}
+	case *events.Presence:
+		evt = whatsapp.PresenceUpdate{
+			FromJID:     wrapJID(v.From),
+			Unavailable: v.Unavailable,
+			LastSeen:    v.LastSeen,
+		}
+	case *events.ChatPresence:
+		evt = translatePresence(v)
 	default:
 		// unhandled whatsmeow event — intentional no-op for Phase 3.
 		return
@@ -194,5 +202,18 @@ func translateReceipt(v *events.Receipt) whatsapp.Event {
 		MessageIDs: msgIDs,
 		Timestamp:  v.Timestamp,
 		Type:       typ,
+	}
+}
+
+// translatePresence converts *events.ChatPresence to whatsapp.TypingUpdate.
+// State is either "composing" or "paused"; Media is "" for text composition
+// or "audio" for voice-note recording. The embedded types.MessageSource
+// supplies the chat and sender JIDs (see 05-RESEARCH.md EVENT-02).
+func translatePresence(v *events.ChatPresence) whatsapp.TypingUpdate {
+	return whatsapp.TypingUpdate{
+		ChatJID: wrapJID(v.MessageSource.Chat),
+		FromJID: wrapJID(v.MessageSource.Sender),
+		State:   string(v.State),
+		Media:   string(v.Media),
 	}
 }
