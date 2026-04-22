@@ -34,7 +34,7 @@ linters:
   exclusions:                             # D-09: path + header exclusion
     generated: strict                     # regex: ^// Code generated .* DO NOT EDIT\.$
     paths:
-      - storage/sqlc/                     # Phase 2 sqlc output (future-proof)
+      - storage/*/sqlcgen/                 # Phase 2 per-domain sqlc output (messaging, webhooks)
       - mock_.*\.go                       # Phase 3 mocks (future-proof)
       - .*_mock\.go
 
