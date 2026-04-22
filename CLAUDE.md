@@ -41,9 +41,9 @@ Tests mock the domain interface, never whatsmeow.
 
 ### Storage boundary
 
-Upper layers depend on the `storage.Store` interface (or narrow per-consumer sub-interfaces), not on `*sql.DB` or sqlc-generated types. Dynamic runtime-filtered queries are an explicit, documented exception kept as hand-written `database/sql` behind the interface.
+Upper layers depend on per-domain repository interfaces (`messaging.Repository`, `webhooks.Repository`), not on `*sql.DB` or sqlc-generated types. Dynamic runtime-filtered queries are an explicit, documented exception kept as hand-written `database/sql` behind the interface in `storage/messaging/dynamic.go`.
 
-`schema.sql` is *derived* from applied migrations via `make schema`; sqlc reads `schema.sql` only — never applied migration files (the migrator checksums them).
+sqlc reads `storage/migrations/` directly. The custom `Migrator` (with SHA-256 checksum validation on applied migrations) is unaffected — sqlc only reads migration files, never rewrites them. No `make schema` target; no derived `schema.sql`.
 
 ### Webhooks
 
