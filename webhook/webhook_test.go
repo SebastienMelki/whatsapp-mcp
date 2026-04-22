@@ -112,8 +112,9 @@ func TestWebhookManager_Stop_DoesNotPanicOnInFlightRetry(t *testing.T) {
 		// Long backoff — ensures the retry goroutine is still parked in
 		// time.After when Stop() fires. If this completes before Stop(), the
 		// race isn't exercised.
-		RetryBackoff:    []time.Duration{10 * time.Second},
-		DeliveryTimeout: 1 * time.Second,
+		RetryBackoff:        []time.Duration{10 * time.Second},
+		DeliveryTimeout:     1 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()
@@ -161,11 +162,12 @@ func TestWebhookManager_Stop_DrainsInflightRetries(t *testing.T) {
 	srv.Close()
 
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 10,
-		MaxRetries:        2,
-		RetryBackoff:      []time.Duration{10 * time.Second},
-		DeliveryTimeout:   1 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   10,
+		MaxRetries:          2,
+		RetryBackoff:        []time.Duration{10 * time.Second},
+		DeliveryTimeout:     1 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()
@@ -271,11 +273,12 @@ func TestWebhookManager_Emit_Dispatches(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 4,
-		MaxRetries:        1,
-		RetryBackoff:      []time.Duration{10 * time.Millisecond},
-		DeliveryTimeout:   2 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   4,
+		MaxRetries:          1,
+		RetryBackoff:        []time.Duration{10 * time.Millisecond},
+		DeliveryTimeout:     2 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()
@@ -334,11 +337,12 @@ func TestWebhookManager_Emit_ReturnsMarshalError(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 4,
-		MaxRetries:        1,
-		RetryBackoff:      []time.Duration{10 * time.Millisecond},
-		DeliveryTimeout:   1 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   4,
+		MaxRetries:          1,
+		RetryBackoff:        []time.Duration{10 * time.Millisecond},
+		DeliveryTimeout:     1 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()
@@ -495,11 +499,12 @@ func TestDelivery_EmitsXWASignatureHeader(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 4,
-		MaxRetries:        1,
-		RetryBackoff:      []time.Duration{10 * time.Millisecond},
-		DeliveryTimeout:   2 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   4,
+		MaxRetries:          1,
+		RetryBackoff:        []time.Duration{10 * time.Millisecond},
+		DeliveryTimeout:     2 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()
@@ -559,11 +564,12 @@ func TestDelivery_DoesNotEmitLegacyHeader(t *testing.T) {
 	defer srv.Close()
 
 	cfg := &Config{
-		WorkerPoolSize:    1,
-		ChannelBufferSize: 4,
-		MaxRetries:        1,
-		RetryBackoff:      []time.Duration{10 * time.Millisecond},
-		DeliveryTimeout:   2 * time.Second,
+		WorkerPoolSize:      1,
+		ChannelBufferSize:   4,
+		MaxRetries:          1,
+		RetryBackoff:        []time.Duration{10 * time.Millisecond},
+		DeliveryTimeout:     2 * time.Second,
+		AllowPrivateTargets: true, // httptest.NewServer binds 127.0.0.1
 	}
 
 	ctx := context.Background()

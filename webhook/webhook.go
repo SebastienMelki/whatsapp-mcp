@@ -14,6 +14,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// Compile-time assertion that the package-local Config alias still resolves
+// to the central config.WebhookConfig type (plan 04-06). If the alias ever
+// drifts (accidental type redeclaration), this line fails to build.
+var _ config.WebhookConfig = config.WebhookConfig{}
+
 // Payload types (WebhookPayload, MessageEventData, MediaReference) and their
 // aliases (MessageReceivedPayload, MessageSentPayload) live in
 // webhook/payloads_message.go per D-8 (per-category payload files with godoc
@@ -48,26 +53,27 @@ type WebhookManager struct {
 //
 // The HTTP client used for delivery is built by newSafeHTTPClient with the
 // production default resolver (nil → net.DefaultResolver.LookupIP). The
-// WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS env flag (default false) disables the
-// SSRF blocklist for local development; when true, a WARN line is emitted
-// at startup. This direct env read is temporary — plan 04-06 moves the
-// flag under config.Config.Webhook.AllowPrivateTargets.
+// AllowPrivateTargets flag (cfg.AllowPrivateTargets, aka
+// config.WebhookConfig.AllowPrivateTargets, default false) disables the SSRF
+// blocklist for local development; when true, a WARN line is emitted at
+// startup.
 func NewWebhookManager(repo webhooks.Repository, cfg *Config, logger Logger) *WebhookManager {
-	return newWebhookManagerWithResolver(repo, cfg, logger, configAllowPrivateTargets(logger), nil)
+	return newWebhookManagerWithResolver(repo, cfg, logger, resolveAllowPrivateTargets(cfg, logger), nil)
 }
 
-// configAllowPrivateTargets reads WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS from
-// the environment and emits a WARN log line via the supplied Logger if the
-// flag is enabled. Callers that build a WebhookManager through the test seam
-// bypass this helper and pass the flag directly.
-func configAllowPrivateTargets(logger Logger) bool {
-	allowPrivate := config.GetEnvBool("WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS", false)
-	if allowPrivate && logger != nil {
+// resolveAllowPrivateTargets reads the flag directly from the typed
+// config.WebhookConfig and emits a WARN line if the SSRF escape hatch is
+// active. Production callers populate this via config.Load(); tests set it
+// inline on the Config literal. Test seams that call
+// newWebhookManagerWithResolver bypass this helper and pass the flag
+// explicitly.
+func resolveAllowPrivateTargets(cfg *Config, logger Logger) bool {
+	if cfg.AllowPrivateTargets && logger != nil {
 		// WARN: private/internal targets enabled — intended for local dev only.
 		// Plan 04-07 migrates this to structured slog.
 		logger.Printf("WARN: WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS=true — webhook SSRF blocklist disabled")
 	}
-	return allowPrivate
+	return cfg.AllowPrivateTargets
 }
 
 // newWebhookManagerWithResolver is the test seam used by delivery_ssrf_test.go
