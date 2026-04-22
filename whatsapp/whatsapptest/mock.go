@@ -1,0 +1,200 @@
+// Package whatsapptest provides a handwritten MockWhatsAppClient that
+// satisfies whatsapp.WhatsAppClient for use in tests. It is deliberately
+// self-contained: only the domain whatsapp package is imported — never the
+// whatsmeow adapter, never whatsmeow itself.
+//
+// Per Phase 3 D-16, test consumers import whatsapp-mcp/whatsapp/whatsapptest;
+// production code never does.
+package whatsapptest
+
+import (
+	"context"
+
+	"whatsapp-mcp/whatsapp"
+)
+
+// MockWhatsAppClient is a handwritten mock of whatsapp.WhatsAppClient.
+// Each interface method has a matching *Fn function-field override; when the
+// field is nil, the method returns a sensible zero-value default. Tests set
+// only the fields they care about.
+//
+// SetEventHandler captures the provided handler in the `handler` field; tests
+// drive domain event dispatch by calling Emit(evt), which invokes the
+// captured handler. No mutex is used — Phase 3 tests are single-goroutine.
+type MockWhatsAppClient struct {
+	// Lifecycle
+	ConnectFn      func() error
+	DisconnectFn   func()
+	IsLoggedInFn   func() bool
+	GetQRChannelFn func(ctx context.Context) (<-chan whatsapp.QRItem, error)
+
+	// Messaging
+	SendTextFn func(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error)
+
+	// History
+	RequestHistorySyncFn func(ctx context.Context, last whatsapp.LastKnownMessage, count int) error
+
+	// Identity / resolvers (D-03)
+	OwnJIDFn         func(ctx context.Context) (whatsapp.JID, error)
+	OwnPushNameFn    func() string
+	ResolveLIDtoPNFn func(ctx context.Context, lid whatsapp.JID) (whatsapp.JID, error)
+	LookupContactFn  func(ctx context.Context, jid whatsapp.JID) (whatsapp.Contact, bool)
+
+	// Group / user info
+	GroupInfoFn      func(ctx context.Context, group whatsapp.JID) (whatsapp.GroupInfo, error)
+	UserInfoFn       func(ctx context.Context, jids []whatsapp.JID) (map[whatsapp.JID]whatsapp.UserInfo, error)
+	ProfilePictureFn func(ctx context.Context, jid whatsapp.JID, preview bool) (whatsapp.ProfilePicture, error)
+
+	// Media
+	DownloadFn func(ctx context.Context, ref whatsapp.MediaRef) ([]byte, error)
+
+	// handler is the currently-registered domain event handler.
+	handler func(whatsapp.Event)
+}
+
+// --- Lifecycle ---
+
+// Connect delegates to ConnectFn if set; otherwise returns nil.
+func (m *MockWhatsAppClient) Connect() error {
+	if m.ConnectFn != nil {
+		return m.ConnectFn()
+	}
+	return nil
+}
+
+// Disconnect delegates to DisconnectFn if set; otherwise is a no-op.
+func (m *MockWhatsAppClient) Disconnect() {
+	if m.DisconnectFn != nil {
+		m.DisconnectFn()
+	}
+}
+
+// IsLoggedIn delegates to IsLoggedInFn if set; otherwise returns false.
+func (m *MockWhatsAppClient) IsLoggedIn() bool {
+	if m.IsLoggedInFn != nil {
+		return m.IsLoggedInFn()
+	}
+	return false
+}
+
+// GetQRChannel delegates to GetQRChannelFn if set; otherwise returns a nil
+// closed channel and nil error.
+func (m *MockWhatsAppClient) GetQRChannel(ctx context.Context) (<-chan whatsapp.QRItem, error) {
+	if m.GetQRChannelFn != nil {
+		return m.GetQRChannelFn(ctx)
+	}
+	ch := make(chan whatsapp.QRItem)
+	close(ch)
+	return ch, nil
+}
+
+// --- Messaging ---
+
+// SendText delegates to SendTextFn if set; otherwise returns zero SendResult
+// and nil error.
+func (m *MockWhatsAppClient) SendText(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error) {
+	if m.SendTextFn != nil {
+		return m.SendTextFn(ctx, chat, text)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// --- History ---
+
+// RequestHistorySync delegates to RequestHistorySyncFn if set; otherwise
+// returns nil.
+func (m *MockWhatsAppClient) RequestHistorySync(ctx context.Context, last whatsapp.LastKnownMessage, count int) error {
+	if m.RequestHistorySyncFn != nil {
+		return m.RequestHistorySyncFn(ctx, last, count)
+	}
+	return nil
+}
+
+// --- Identity / resolvers ---
+
+// OwnJID delegates to OwnJIDFn if set; otherwise returns zero JID and nil error.
+func (m *MockWhatsAppClient) OwnJID(ctx context.Context) (whatsapp.JID, error) {
+	if m.OwnJIDFn != nil {
+		return m.OwnJIDFn(ctx)
+	}
+	return whatsapp.JID{}, nil
+}
+
+// OwnPushName delegates to OwnPushNameFn if set; otherwise returns "".
+func (m *MockWhatsAppClient) OwnPushName() string {
+	if m.OwnPushNameFn != nil {
+		return m.OwnPushNameFn()
+	}
+	return ""
+}
+
+// ResolveLIDtoPN delegates to ResolveLIDtoPNFn if set; otherwise returns the
+// input unchanged with nil error (matches adapter's "fall through on error" semantics).
+func (m *MockWhatsAppClient) ResolveLIDtoPN(ctx context.Context, lid whatsapp.JID) (whatsapp.JID, error) {
+	if m.ResolveLIDtoPNFn != nil {
+		return m.ResolveLIDtoPNFn(ctx, lid)
+	}
+	return lid, nil
+}
+
+// LookupContact delegates to LookupContactFn if set; otherwise returns zero
+// Contact and false.
+func (m *MockWhatsAppClient) LookupContact(ctx context.Context, jid whatsapp.JID) (whatsapp.Contact, bool) {
+	if m.LookupContactFn != nil {
+		return m.LookupContactFn(ctx, jid)
+	}
+	return whatsapp.Contact{}, false
+}
+
+// --- Group / user info ---
+
+// GroupInfo delegates to GroupInfoFn if set; otherwise returns zero GroupInfo
+// and nil error.
+func (m *MockWhatsAppClient) GroupInfo(ctx context.Context, group whatsapp.JID) (whatsapp.GroupInfo, error) {
+	if m.GroupInfoFn != nil {
+		return m.GroupInfoFn(ctx, group)
+	}
+	return whatsapp.GroupInfo{}, nil
+}
+
+// UserInfo delegates to UserInfoFn if set; otherwise returns nil map and nil error.
+func (m *MockWhatsAppClient) UserInfo(ctx context.Context, jids []whatsapp.JID) (map[whatsapp.JID]whatsapp.UserInfo, error) {
+	if m.UserInfoFn != nil {
+		return m.UserInfoFn(ctx, jids)
+	}
+	return nil, nil
+}
+
+// ProfilePicture delegates to ProfilePictureFn if set; otherwise returns zero
+// ProfilePicture and nil error.
+func (m *MockWhatsAppClient) ProfilePicture(ctx context.Context, jid whatsapp.JID, preview bool) (whatsapp.ProfilePicture, error) {
+	if m.ProfilePictureFn != nil {
+		return m.ProfilePictureFn(ctx, jid, preview)
+	}
+	return whatsapp.ProfilePicture{}, nil
+}
+
+// --- Media ---
+
+// Download delegates to DownloadFn if set; otherwise returns nil, nil.
+func (m *MockWhatsAppClient) Download(ctx context.Context, ref whatsapp.MediaRef) ([]byte, error) {
+	if m.DownloadFn != nil {
+		return m.DownloadFn(ctx, ref)
+	}
+	return nil, nil
+}
+
+// --- Events ---
+
+// SetEventHandler stores fn as the current event handler. Use Emit to drive it.
+func (m *MockWhatsAppClient) SetEventHandler(fn func(whatsapp.Event)) {
+	m.handler = fn
+}
+
+// Emit invokes the registered event handler with evt, if any. Tests call this
+// to drive whatsapp.Client's dispatcher without needing whatsmeow.
+func (m *MockWhatsAppClient) Emit(evt whatsapp.Event) {
+	if m.handler != nil {
+		m.handler(evt)
+	}
+}
