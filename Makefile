@@ -2,7 +2,7 @@
 # Mirrors CI commands so `make <target>` locally == CI step.
 # GNU Make 3.81 compatible (macOS default) — no .ONESHELL:, no 4.x-only features.
 
-.PHONY: build test lint lint-full run fmt vet tidy migrate generate help
+.PHONY: build test lint lint-full run fmt vet tidy migrate generate clean fresh help
 
 BINARY := whatsapp-mcp
 GO ?= go
@@ -19,6 +19,8 @@ help:
 	@echo "  tidy        Run go mod tidy"
 	@echo "  migrate     Run migration CLI (cmd/migrate)"
 	@echo "  generate    Run sqlc across all domain configs"
+	@echo "  clean       Remove local data dir, QR image, and built binary"
+	@echo "  fresh       clean + build + run (re-pair from scratch)"
 
 # INFRA-02 required targets
 
@@ -57,3 +59,9 @@ generate:
 		sqlc generate -f storage/$$domain/sql/sqlc.yaml || exit 1; \
 	done
 	@echo "sqlc generation complete"
+
+clean:
+	rm -rf ./data ./qr.png $(BINARY)
+
+fresh: clean build
+	./$(BINARY)
