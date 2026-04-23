@@ -50,6 +50,17 @@ type Client struct {
 	// (MSG-13 / D-02). Set at construction time; never mutated.
 	pendingMutationsTTL time.Duration
 
+	// pendingMutationsSweepInterval is how often the TTL sweep goroutine runs
+	// PurgeStalePendingMutations. Configurable via
+	// WAMCP_PENDING_MUTATIONS_SWEEP_HOURS; default 24h. Zero disables the
+	// sweep entirely (used by tests that want pure repo-level control).
+	pendingMutationsSweepInterval time.Duration
+
+	// sweepWG tracks the TTL sweep goroutine so Disconnect can wait for it
+	// to exit cleanly after cancelling ctx (prevents goroutine leaks under
+	// -race and avoids writes against a closed DB in tests).
+	sweepWG sync.WaitGroup
+
 	// Connection-lifecycle state surfaced to MCP callers (EVENT-04, EVENT-10).
 	// Maintained by handleConnection; read via ConnectionState(). connMu guards
 	// both lastConnectionState and lastConnectionTempBan.
@@ -90,19 +101,66 @@ func NewClient(
 	clientCtx, cancel := context.WithCancel(context.Background())
 
 	c := &Client{
-		wa:                  wa,
-		msgRepo:             msgRepo,
-		webhookManager:      webhookManager,
-		mediaConfig:         mediaConfig,
-		log:                 logger,
-		ctx:                 clientCtx,
-		cancel:              cancel,
-		historySyncChans:    make(map[string]chan bool),
-		pendingMutationsTTL: loadPendingMutationsTTL(),
+		wa:                            wa,
+		msgRepo:                       msgRepo,
+		webhookManager:                webhookManager,
+		mediaConfig:                   mediaConfig,
+		log:                           logger,
+		ctx:                           clientCtx,
+		cancel:                        cancel,
+		historySyncChans:              make(map[string]chan bool),
+		pendingMutationsTTL:           loadPendingMutationsTTL(),
+		pendingMutationsSweepInterval: loadPendingMutationsSweepInterval(),
 	}
 
 	wa.SetEventHandler(c.dispatch)
 	return c, nil
+}
+
+// runPendingMutationsSweep deletes pending_mutations rows whose ExpiresAt is
+// before now and logs the count at debug level. Kept as a method so tests
+// can invoke the sweep pathway directly without driving goroutine timing.
+func (c *Client) runPendingMutationsSweep(ctx context.Context, now time.Time) {
+	if c.msgRepo == nil {
+		return
+	}
+	n, err := c.msgRepo.PurgeStalePendingMutations(ctx, now)
+	if err != nil {
+		c.log.Warnf("pending_mutations TTL sweep failed: %v", err)
+		return
+	}
+	if n > 0 {
+		c.log.Debugf("pending_mutations TTL sweep purged %d row(s) expired before %s", n, now.Format(time.RFC3339))
+	}
+}
+
+// startPendingMutationsSweep runs one sweep immediately, then schedules a
+// periodic sweep on c.pendingMutationsSweepInterval until c.ctx is cancelled.
+// Returns immediately if the TTL or interval is zero (disabled). The
+// goroutine is tracked by c.sweepWG so Disconnect can wait for it.
+func (c *Client) startPendingMutationsSweep() {
+	if c.pendingMutationsTTL <= 0 || c.pendingMutationsSweepInterval <= 0 {
+		return
+	}
+
+	// one-shot sweep at startup — mirrors D-02 bullet 3 so stale rows are
+	// cleared as soon as the client comes up, not only after the first tick.
+	c.runPendingMutationsSweep(c.ctx, time.Now().Add(-c.pendingMutationsTTL))
+
+	c.sweepWG.Add(1)
+	go func() {
+		defer c.sweepWG.Done()
+		ticker := time.NewTicker(c.pendingMutationsSweepInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.ctx.Done():
+				return
+			case <-ticker.C:
+				c.runPendingMutationsSweep(c.ctx, time.Now().Add(-c.pendingMutationsTTL))
+			}
+		}
+	}()
 }
 
 // dispatch is invoked for each translated domain Event from the adapter.
@@ -171,15 +229,24 @@ func (c *Client) dispatch(evt Event) {
 // IsLoggedIn reports whether the client is logged in.
 func (c *Client) IsLoggedIn() bool { return c.wa.IsLoggedIn() }
 
-// Connect establishes a connection to WhatsApp.
-func (c *Client) Connect() error { return c.wa.Connect() }
+// Connect establishes a connection to WhatsApp and kicks off the
+// pending_mutations TTL sweep (D-02 bullet 3). Failure of the WhatsApp
+// connection is returned unchanged; the sweep is started beforehand so
+// stale rows are reaped even on short-lived connect failures, provided
+// the caller eventually calls Disconnect.
+func (c *Client) Connect() error {
+	c.startPendingMutationsSweep()
+	return c.wa.Connect()
+}
 
-// Disconnect cancels the client lifecycle context and disconnects the adapter.
-// The adapter owns log file ownership now; closing it happens there.
+// Disconnect cancels the client lifecycle context, waits for the TTL
+// sweep goroutine to exit, and disconnects the adapter. The adapter owns
+// log file ownership now; closing it happens there.
 func (c *Client) Disconnect() {
 	if c.cancel != nil {
 		c.cancel()
 	}
+	c.sweepWG.Wait()
 	c.wa.Disconnect()
 }
 
@@ -382,6 +449,19 @@ func loadPendingMutationsTTL() time.Duration {
 	hours := config.GetEnvInt("WAMCP_PENDING_MUTATIONS_TTL_HOURS", 0)
 	if hours <= 0 {
 		return defaultTTL
+	}
+	return time.Duration(hours) * time.Hour
+}
+
+// loadPendingMutationsSweepInterval returns the period between background
+// PurgeStalePendingMutations runs. Read from WAMCP_PENDING_MUTATIONS_SWEEP_HOURS
+// (integer, >0); defaults to 24h. The sweep is disabled when the TTL is
+// zero regardless of this value (see startPendingMutationsSweep).
+func loadPendingMutationsSweepInterval() time.Duration {
+	const defaultInterval = 24 * time.Hour
+	hours := config.GetEnvInt("WAMCP_PENDING_MUTATIONS_SWEEP_HOURS", 0)
+	if hours <= 0 {
+		return defaultInterval
 	}
 	return time.Duration(hours) * time.Hour
 }
