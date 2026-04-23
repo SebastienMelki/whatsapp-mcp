@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -803,4 +804,41 @@ func (m *MCPServer) handleGetChatReceipts(ctx context.Context, request mcp.CallT
 		fmt.Fprintf(&sb, "%s %s at %s\n", r.RecipientJID, r.ReceiptType, m.formatDateTime(r.ReceivedAt))
 	}
 	return mcp.NewToolResultText(sb.String()), nil
+}
+
+// connectionStatePayload is the JSON body returned by get_connection_state.
+// ban_expires is emitted only when the last observed kind was "temp_banned"
+// (non-zero Expires); ban_code is emitted when non-zero for the same reason.
+// Using pointer fields + omitempty keeps the payload tight for non-ban states.
+type connectionStatePayload struct {
+	Kind        string `json:"kind"`
+	BanCode     *int   `json:"ban_code,omitempty"`
+	BanExpires  string `json:"ban_expires,omitempty"`
+}
+
+// handleGetConnectionState handles the get_connection_state tool request
+// (EVENT-10). It returns the most recent Kind / banCode / banExpires observed
+// by Client.handleConnection — letting MCP clients that cannot subscribe to
+// webhooks still detect a temp_banned / disconnected degraded state.
+func (m *MCPServer) handleGetConnectionState(_ context.Context, _ mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	if m.wa == nil {
+		return mcp.NewToolResultError("WhatsApp client not initialized"), nil
+	}
+
+	kind, banCode, banExpires := m.wa.ConnectionState()
+
+	payload := connectionStatePayload{Kind: kind}
+	if banCode != 0 {
+		code := banCode
+		payload.BanCode = &code
+	}
+	if !banExpires.IsZero() {
+		payload.BanExpires = m.formatDateTime(banExpires)
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return mcp.NewToolResultError(fmt.Sprintf("failed to marshal connection state: %v", err)), nil
+	}
+	return mcp.NewToolResultText(string(body)), nil
 }

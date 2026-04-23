@@ -177,4 +177,12 @@ func (m *MCPServer) registerTools() {
 		),
 		m.handleGetChatReceipts,
 	)
+
+	// 13. get connection state (EVENT-10)
+	m.server.AddTool(
+		mcp.NewTool("get_connection_state",
+			mcp.WithDescription("Report the most recent WhatsApp connection-lifecycle state observed by the client (EVENT-04 / EVENT-10). Useful for MCP clients that cannot subscribe to webhooks but still need to detect degraded connectivity or temporary bans. Returns JSON with kind, ban_code, and ban_expires (omitted when unset)."),
+		),
+		m.handleGetConnectionState,
+	)
 }
