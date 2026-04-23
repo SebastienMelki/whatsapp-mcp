@@ -124,3 +124,75 @@ type BlocklistChange struct {
 	JID    JID
 	Action string
 }
+
+// MessageRef identifies a specific WhatsApp message for react/edit/revoke/reply
+// targeting (D-02, D-07). Chat is required; ID is the WhatsApp message ID;
+// FromMe disambiguates messages sent by the local user from inbound ones
+// (needed for ContextInfo.Participant resolution in the adapter).
+type MessageRef struct {
+	Chat   JID
+	ID     string
+	FromMe bool
+}
+
+// TextSend is the send-side DTO for SendText (D-08 breaking change).
+// Body is required; ReplyTo optionally quotes a prior message; Ephemeral
+// non-zero sets per-send disappearing-message expiration (D-07, D-10).
+type TextSend struct {
+	Body      string
+	ReplyTo   *MessageRef
+	Ephemeral time.Duration
+}
+
+// MediaUpload is the send-side DTO for SendMedia (D-01, D-05..D-10).
+// Type selects the protobuf variant; Data is the raw payload (adapter owns
+// the upload step per D-06). Caption applies to image/video/document;
+// FileName to document. ViewOnce wraps in ViewOnceMessage (D-09). ReplyTo
+// and Ephemeral are uniform across all send DTOs (D-07, D-10).
+type MediaUpload struct {
+	Type      MediaType
+	Data      []byte
+	MIME      string
+	Caption   string
+	FileName  string
+	ViewOnce  bool
+	ReplyTo   *MessageRef
+	Ephemeral time.Duration
+}
+
+// PollCreate is the send-side DTO for SendPollCreate (D-03).
+// SelectableCount is the max number of options a voter may select (1 = single-choice).
+type PollCreate struct {
+	Name            string
+	Options         []string
+	SelectableCount int
+	ReplyTo         *MessageRef
+	Ephemeral       time.Duration
+}
+
+// PollVote is the send-side DTO for SendPollVote (D-03).
+// OptionIndices are 0-based indices into the original poll's Options slice.
+type PollVote struct {
+	OptionIndices []int
+	Ephemeral     time.Duration
+}
+
+// ContactSend is the send-side DTO for SendContact (D-04).
+// Vcard is a complete vCard 3.0/4.0 string; DisplayName is the rendered label.
+type ContactSend struct {
+	DisplayName string
+	Vcard       string
+	ReplyTo     *MessageRef
+	Ephemeral   time.Duration
+}
+
+// LocationSend is the send-side DTO for SendLocation (D-04).
+// Latitude and Longitude are WGS84 decimal degrees; Name/Address are optional.
+type LocationSend struct {
+	Latitude  float64
+	Longitude float64
+	Name      string
+	Address   string
+	ReplyTo   *MessageRef
+	Ephemeral time.Duration
+}
