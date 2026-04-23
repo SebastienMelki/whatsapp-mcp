@@ -344,6 +344,11 @@ func fromRowMessageWithNames(
 	mediaFileSize, mediaWidth, mediaHeight, mediaDuration sql.NullInt64,
 	mediaDownloadStatus, mediaDownloadError sql.NullString,
 	mediaDownloadTimestamp sql.NullInt64,
+	// Phase 5 additive columns projected through the messages_with_names view
+	// (migration 009). Empty/null on legacy rows — callers see zero values.
+	quotedMessageID sql.NullString,
+	isViewOnce, isEphemeral sql.NullBool,
+	ephemeralExpiration, deletedAt sql.NullInt64,
 ) MessageWithNames {
 	msg := MessageWithNames{
 		Message: Message{
@@ -358,6 +363,24 @@ func fromRowMessageWithNames(
 		SenderPushName:    senderPushName,
 		SenderContactName: senderContactName,
 		ChatName:          chatName,
+	}
+
+	// Phase 5 enrichment fields (MSG-02 / MSG-05 / MSG-06 / MSG-07).
+	if quotedMessageID.Valid {
+		msg.QuotedMessageID = quotedMessageID.String
+	}
+	if isViewOnce.Valid {
+		msg.IsViewOnce = isViewOnce.Bool
+	}
+	if isEphemeral.Valid {
+		msg.IsEphemeral = isEphemeral.Bool
+	}
+	if ephemeralExpiration.Valid {
+		msg.EphemeralExpiration = uint32(ephemeralExpiration.Int64)
+	}
+	if deletedAt.Valid {
+		t := time.Unix(deletedAt.Int64, 0)
+		msg.DeletedAt = &t
 	}
 
 	// populate media metadata if present (file_name + mime_type both required to be valid)
@@ -556,6 +579,7 @@ func (r *repository) GetChatMessagesOlderThan(ctx context.Context, chatJID strin
 			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
 			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
 			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+			row.QuotedMessageID, row.IsViewOnce, row.IsEphemeral, row.EphemeralExpiration, row.DeletedAt,
 		))
 	}
 	return result, nil
@@ -579,6 +603,7 @@ func (r *repository) GetChatMessagesWithNames(ctx context.Context, chatJID strin
 			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
 			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
 			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+			row.QuotedMessageID, row.IsViewOnce, row.IsEphemeral, row.EphemeralExpiration, row.DeletedAt,
 		))
 	}
 	return result, nil
@@ -616,6 +641,7 @@ func (r *repository) SearchMessagesWithNames(ctx context.Context, q string, limi
 			row.MediaFilePath, row.MediaFileName, row.MediaMimeType,
 			row.MediaFileSize, row.MediaWidth, row.MediaHeight, row.MediaDuration,
 			row.MediaDownloadStatus, row.MediaDownloadError, row.MediaDownloadTimestamp,
+			row.QuotedMessageID, row.IsViewOnce, row.IsEphemeral, row.EphemeralExpiration, row.DeletedAt,
 		))
 	}
 	return result, nil

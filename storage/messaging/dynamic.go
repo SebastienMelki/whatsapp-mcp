@@ -32,7 +32,8 @@ func (r *repository) GetChatMessagesWithNamesFiltered(
 	       text, timestamp, is_from_me, message_type,
 	       media_file_path, media_file_name, media_file_size, media_mime_type,
 	       media_width, media_height, media_duration, media_download_status,
-	       media_download_timestamp, media_download_error
+	       media_download_timestamp, media_download_error,
+	       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 	FROM messages_with_names
 	WHERE chat_jid = ?
 	`
@@ -88,7 +89,8 @@ func (r *repository) SearchMessagesWithNamesFiltered(
 		       text, timestamp, is_from_me, message_type,
 		       media_file_path, media_file_name, media_file_size, media_mime_type,
 		       media_width, media_height, media_duration, media_download_status,
-		       media_download_timestamp, media_download_error
+		       media_download_timestamp, media_download_error,
+		       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 		FROM messages_with_names
 		WHERE text GLOB ?
 		`
@@ -99,7 +101,8 @@ func (r *repository) SearchMessagesWithNamesFiltered(
 		       text, timestamp, is_from_me, message_type,
 		       media_file_path, media_file_name, media_file_size, media_mime_type,
 		       media_width, media_height, media_duration, media_download_status,
-		       media_download_timestamp, media_download_error
+		       media_download_timestamp, media_download_error,
+		       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 		FROM messages_with_names
 		WHERE text LIKE ?
 		`
@@ -192,17 +195,21 @@ func scanMessagesWithNames(rows *sql.Rows) ([]MessageWithNames, error) {
 
 	for rows.Next() {
 		var (
-			id, chatJID, senderJID                         string
-			senderPushName, senderContactName, chatName    string
-			text                                           sql.NullString
-			timestampUnix                                  int64
-			isFromMe                                       bool
-			messageType                                    string
-			mediaFilePath, mediaFileName, mediaMimeType    sql.NullString
-			mediaFileSize                                  sql.NullInt64
-			mediaWidth, mediaHeight, mediaDuration         sql.NullInt64
-			mediaDownloadStatus, mediaDownloadError        sql.NullString
-			mediaDownloadTimestamp                         sql.NullInt64
+			id, chatJID, senderJID                      string
+			senderPushName, senderContactName, chatName string
+			text                                        sql.NullString
+			timestampUnix                               int64
+			isFromMe                                    bool
+			messageType                                 string
+			mediaFilePath, mediaFileName, mediaMimeType sql.NullString
+			mediaFileSize                               sql.NullInt64
+			mediaWidth, mediaHeight, mediaDuration      sql.NullInt64
+			mediaDownloadStatus, mediaDownloadError     sql.NullString
+			mediaDownloadTimestamp                      sql.NullInt64
+			// Phase 5 additive columns projected via migration 009.
+			quotedMessageID                sql.NullString
+			isViewOnce, isEphemeral        sql.NullBool
+			ephemeralExpiration, deletedAt sql.NullInt64
 		)
 
 		if err := rows.Scan(
@@ -226,6 +233,11 @@ func scanMessagesWithNames(rows *sql.Rows) ([]MessageWithNames, error) {
 			&mediaDownloadStatus,
 			&mediaDownloadTimestamp,
 			&mediaDownloadError,
+			&quotedMessageID,
+			&isViewOnce,
+			&isEphemeral,
+			&ephemeralExpiration,
+			&deletedAt,
 		); err != nil {
 			return nil, fmt.Errorf("messaging: scan message with names: %w", err)
 		}
@@ -237,6 +249,7 @@ func scanMessagesWithNames(rows *sql.Rows) ([]MessageWithNames, error) {
 			mediaFilePath, mediaFileName, mediaMimeType,
 			mediaFileSize, mediaWidth, mediaHeight, mediaDuration,
 			mediaDownloadStatus, mediaDownloadError, mediaDownloadTimestamp,
+			quotedMessageID, isViewOnce, isEphemeral, ephemeralExpiration, deletedAt,
 		)
 		messages = append(messages, msg)
 	}

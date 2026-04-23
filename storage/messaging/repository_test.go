@@ -572,6 +572,54 @@ func TestRepository_GetChatMessagesWithNames_ResolvesDisplayNames(t *testing.T) 
 	assert.NotEmpty(t, m.ChatName)
 }
 
+// TestGetChatMessagesWithNames_EnrichesPhase5Fields verifies that the
+// messages_with_names view (migration 009) projects the Phase-5 additive
+// columns (quoted_message_id, is_view_once, is_ephemeral,
+// ephemeral_expiration, deleted_at) through to MessageWithNames. Without
+// this projection, MCP enrichment lines for MSG-02 / MSG-05 / MSG-06 /
+// MSG-07 are invisible in get_chat_messages output (VERIFICATION Finding #1).
+func TestGetChatMessagesWithNames_EnrichesPhase5Fields(t *testing.T) {
+	ctx := context.Background()
+	repo := newTestRepo(t)
+
+	chatJID := "chat-ph5@s.whatsapp.net"
+	senderJID := "sender-ph5@s.whatsapp.net"
+	seedChat(t, ctx, repo, chatJID)
+
+	deletedAt := time.Unix(1_700_000_500, 0).UTC()
+	msg := messaging.Message{
+		ID:                  "msg-ph5-1",
+		ChatJID:             chatJID,
+		SenderJID:           senderJID,
+		Text:                "reply body",
+		Timestamp:           time.Unix(1_700_000_400, 0),
+		IsFromMe:            false,
+		MessageType:         "text",
+		QuotedMessageID:     "ORIGINAL_MSG_ID",
+		IsViewOnce:          true,
+		IsEphemeral:         true,
+		EphemeralExpiration: 604800,
+		DeletedAt:           &deletedAt,
+	}
+	require.NoError(t, repo.SaveMessage(ctx, msg))
+	// DeletedAt column is not populated by SaveMessage (revoke writes it via
+	// a dedicated UPDATE). Simulate the revoke UPDATE directly so the view
+	// projection test exercises all 5 additive fields.
+	require.NoError(t, repo.MarkMessageDeleted(ctx, msg.ID, deletedAt))
+
+	got, err := repo.GetChatMessagesWithNames(ctx, chatJID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+
+	m := got[0]
+	assert.Equal(t, "ORIGINAL_MSG_ID", m.QuotedMessageID, "quoted_message_id must flow through view")
+	assert.True(t, m.IsViewOnce, "is_view_once must flow through view")
+	assert.True(t, m.IsEphemeral, "is_ephemeral must flow through view")
+	assert.Equal(t, uint32(604800), m.EphemeralExpiration, "ephemeral_expiration must flow through view")
+	require.NotNil(t, m.DeletedAt, "deleted_at must flow through view")
+	assert.Equal(t, deletedAt.Unix(), m.DeletedAt.Unix(), "deleted_at timestamp must be preserved")
+}
+
 func TestRepository_GetChatMessagesOlderThan_OrdersAndFiltersByTimestamp(t *testing.T) {
 	ctx := context.Background()
 	repo := newTestRepo(t)

@@ -113,7 +113,8 @@ SELECT id, chat_jid, sender_jid,
        text, timestamp, is_from_me, message_type,
        media_file_path, media_file_name, media_file_size, media_mime_type,
        media_width, media_height, media_duration,
-       media_download_status, media_download_timestamp, media_download_error
+       media_download_status, media_download_timestamp, media_download_error,
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 FROM messages_with_names
 WHERE chat_jid = ? AND timestamp < ?
 ORDER BY timestamp DESC
@@ -147,6 +148,11 @@ type GetChatMessagesOlderThanRow struct {
 	MediaDownloadStatus    sql.NullString
 	MediaDownloadTimestamp sql.NullInt64
 	MediaDownloadError     sql.NullString
+	QuotedMessageID        sql.NullString
+	IsViewOnce             sql.NullBool
+	IsEphemeral            sql.NullBool
+	EphemeralExpiration    sql.NullInt64
+	DeletedAt              sql.NullInt64
 }
 
 func (q *Queries) GetChatMessagesOlderThan(ctx context.Context, arg GetChatMessagesOlderThanParams) ([]GetChatMessagesOlderThanRow, error) {
@@ -179,6 +185,11 @@ func (q *Queries) GetChatMessagesOlderThan(ctx context.Context, arg GetChatMessa
 			&i.MediaDownloadStatus,
 			&i.MediaDownloadTimestamp,
 			&i.MediaDownloadError,
+			&i.QuotedMessageID,
+			&i.IsViewOnce,
+			&i.IsEphemeral,
+			&i.EphemeralExpiration,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -199,7 +210,8 @@ SELECT id, chat_jid, sender_jid,
        text, timestamp, is_from_me, message_type,
        media_file_path, media_file_name, media_file_size, media_mime_type,
        media_width, media_height, media_duration,
-       media_download_status, media_download_timestamp, media_download_error
+       media_download_status, media_download_timestamp, media_download_error,
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 FROM messages_with_names
 WHERE chat_jid = ?
 ORDER BY timestamp DESC
@@ -233,6 +245,11 @@ type GetChatMessagesWithNamesRow struct {
 	MediaDownloadStatus    sql.NullString
 	MediaDownloadTimestamp sql.NullInt64
 	MediaDownloadError     sql.NullString
+	QuotedMessageID        sql.NullString
+	IsViewOnce             sql.NullBool
+	IsEphemeral            sql.NullBool
+	EphemeralExpiration    sql.NullInt64
+	DeletedAt              sql.NullInt64
 }
 
 func (q *Queries) GetChatMessagesWithNames(ctx context.Context, arg GetChatMessagesWithNamesParams) ([]GetChatMessagesWithNamesRow, error) {
@@ -265,6 +282,11 @@ func (q *Queries) GetChatMessagesWithNames(ctx context.Context, arg GetChatMessa
 			&i.MediaDownloadStatus,
 			&i.MediaDownloadTimestamp,
 			&i.MediaDownloadError,
+			&i.QuotedMessageID,
+			&i.IsViewOnce,
+			&i.IsEphemeral,
+			&i.EphemeralExpiration,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -855,7 +877,8 @@ SELECT id, chat_jid, sender_jid,
        text, timestamp, is_from_me, message_type,
        media_file_path, media_file_name, media_file_size, media_mime_type,
        media_width, media_height, media_duration,
-       media_download_status, media_download_timestamp, media_download_error
+       media_download_status, media_download_timestamp, media_download_error,
+       quoted_message_id, is_view_once, is_ephemeral, ephemeral_expiration, deleted_at
 FROM messages_with_names
 WHERE text LIKE ?
 ORDER BY timestamp DESC
@@ -888,6 +911,11 @@ type SearchMessagesWithNamesRow struct {
 	MediaDownloadStatus    sql.NullString
 	MediaDownloadTimestamp sql.NullInt64
 	MediaDownloadError     sql.NullString
+	QuotedMessageID        sql.NullString
+	IsViewOnce             sql.NullBool
+	IsEphemeral            sql.NullBool
+	EphemeralExpiration    sql.NullInt64
+	DeletedAt              sql.NullInt64
 }
 
 func (q *Queries) SearchMessagesWithNames(ctx context.Context, arg SearchMessagesWithNamesParams) ([]SearchMessagesWithNamesRow, error) {
@@ -920,6 +948,11 @@ func (q *Queries) SearchMessagesWithNames(ctx context.Context, arg SearchMessage
 			&i.MediaDownloadStatus,
 			&i.MediaDownloadTimestamp,
 			&i.MediaDownloadError,
+			&i.QuotedMessageID,
+			&i.IsViewOnce,
+			&i.IsEphemeral,
+			&i.EphemeralExpiration,
+			&i.DeletedAt,
 		); err != nil {
 			return nil, err
 		}

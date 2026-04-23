@@ -106,6 +106,11 @@ type MessagesWithName struct {
 	MediaDownloadStatus    sql.NullString
 	MediaDownloadTimestamp sql.NullInt64
 	MediaDownloadError     sql.NullString
+	QuotedMessageID        sql.NullString
+	IsViewOnce             sql.NullBool
+	IsEphemeral            sql.NullBool
+	EphemeralExpiration    sql.NullInt64
+	DeletedAt              sql.NullInt64
 }
 
 type PendingMutation struct {
