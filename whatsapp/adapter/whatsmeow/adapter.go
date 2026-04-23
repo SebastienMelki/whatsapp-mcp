@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -37,6 +38,23 @@ type Adapter struct {
 
 	mu    sync.Mutex
 	onEvt func(whatsapp.Event)
+
+	// pollCache memoises poll-creation message info (chat, id, timestamp,
+	// option names) for in-session SendPollVote dispatch. SendPollCreate
+	// populates an entry per outbound poll keyed by the returned message
+	// ID; SendPollVote reads it to resolve OptionIndices → option names
+	// for whatsmeow.BuildPollVote. Entries are never evicted (process
+	// lifetime); the integration suite writes a few hundred at most.
+	pollCache sync.Map // map[string]*pollCacheEntry, keyed by poll message ID
+}
+
+// pollCacheEntry carries the bits of a sent poll needed to later cast a vote.
+type pollCacheEntry struct {
+	chat      types.JID
+	sender    types.JID
+	id        string
+	timestamp time.Time
+	options   []string
 }
 
 // New constructs a whatsmeow-backed Adapter. It opens the session store at cfg.DataDir,
@@ -140,17 +158,235 @@ func (a *Adapter) GetQRChannel(ctx context.Context) (<-chan whatsapp.QRItem, err
 
 // --- Messaging ---
 
-// SendText sends a plain text message to chat.
-func (a *Adapter) SendText(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error) {
+// SendText sends a text message per the D-08 TextSend DTO. ReplyTo and
+// Ephemeral are honoured uniformly across all send DTOs (D-07, D-10).
+func (a *Adapter) SendText(ctx context.Context, chat whatsapp.JID, msg whatsapp.TextSend) (whatsapp.SendResult, error) {
 	target, err := types.ParseJID(chat.String())
 	if err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
 	}
-	resp, err := a.wa.SendMessage(ctx, target, &waE2E.Message{
-		Conversation: proto.String(text),
-	})
+	resp, err := a.wa.SendMessage(ctx, target, buildTextMessage(msg))
 	if err != nil {
-		return whatsapp.SendResult{}, err
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendText chat=%s: %w", chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// SendMedia uploads upload.Data via the whatsmeow upload endpoint and sends
+// the resulting media message (D-01, D-05, D-06, D-09). Sticker is routed
+// through whatsmeow.MediaImage per the upload-key bucket.
+//
+// TODO(Phase 7): enforce a max payload size before upload (T-06.1-05) when
+// this method becomes externally callable through the MCP surface (D-11).
+func (a *Adapter) SendMedia(ctx context.Context, chat whatsapp.JID, upload whatsapp.MediaUpload) (whatsapp.SendResult, error) {
+	target, err := types.ParseJID(chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	wmType, err := mediaTypeToWhatsmeow(upload.Type)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendMedia: %w", err)
+	}
+	uploaded, err := a.wa.Upload(ctx, upload.Data, wmType)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendMedia upload chat=%s: %w", chat, err)
+	}
+	mediaMsg, err := buildMediaMessage(upload, uploaded)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendMedia build chat=%s: %w", chat, err)
+	}
+	if upload.ViewOnce {
+		mediaMsg = wrapViewOnce(mediaMsg)
+	}
+	resp, err := a.wa.SendMessage(ctx, target, mediaMsg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendMedia send chat=%s: %w", chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// React sets (or, with empty emoji, clears) a reaction on a message (D-02).
+func (a *Adapter) React(ctx context.Context, target whatsapp.MessageRef, emoji string) (whatsapp.SendResult, error) {
+	chat, err := types.ParseJID(target.Chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	resp, err := a.wa.SendMessage(ctx, chat, buildReaction(target, emoji))
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.React chat=%s: %w", target.Chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// Edit replaces a message's text via whatsmeow.BuildEdit (D-02).
+func (a *Adapter) Edit(ctx context.Context, target whatsapp.MessageRef, newText string) (whatsapp.SendResult, error) {
+	chat, err := types.ParseJID(target.Chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	editMsg := a.wa.BuildEdit(chat, target.ID, &waE2E.Message{Conversation: proto.String(newText)})
+	resp, err := a.wa.SendMessage(ctx, chat, editMsg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.Edit chat=%s: %w", target.Chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// Revoke deletes a message for everyone via whatsmeow.BuildRevoke (D-02).
+// For own messages (FromMe), pass types.EmptyJID per whatsmeow's convention;
+// otherwise pass the original sender (chat JID for 1:1 chats — group
+// admin-revoke would need a Participant resolution we leave to T-06.1-08).
+func (a *Adapter) Revoke(ctx context.Context, target whatsapp.MessageRef) (whatsapp.SendResult, error) {
+	chat, err := types.ParseJID(target.Chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	var sender types.JID // EmptyJID for own messages
+	if !target.FromMe {
+		sender = chat
+	}
+	revokeMsg := a.wa.BuildRevoke(chat, sender, target.ID)
+	resp, err := a.wa.SendMessage(ctx, chat, revokeMsg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.Revoke chat=%s: %w", target.Chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// SendPollCreate sends a poll-creation message (D-03). The outbound poll is
+// memoised in pollCache so a subsequent SendPollVote in the same process
+// can resolve OptionIndices → option names without a database round-trip.
+func (a *Adapter) SendPollCreate(ctx context.Context, chat whatsapp.JID, msg whatsapp.PollCreate) (whatsapp.SendResult, error) {
+	target, err := types.ParseJID(chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	pollMsg, err := buildPollCreate(msg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollCreate chat=%s: %w", chat, err)
+	}
+	resp, err := a.wa.SendMessage(ctx, target, pollMsg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollCreate chat=%s: %w", chat, err)
+	}
+	// Cache for in-session vote resolution.
+	a.pollCache.Store(resp.ID, &pollCacheEntry{
+		chat:      target,
+		sender:    resp.Sender,
+		id:        resp.ID,
+		timestamp: resp.Timestamp,
+		options:   append([]string(nil), msg.Options...),
+	})
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// SendPollVote casts a vote via whatsmeow.BuildPollVote (D-03). Resolves
+// vote.OptionIndices → option-name strings using the in-process pollCache
+// populated by SendPollCreate. Returns an error when the target poll has
+// not been seen in this process — by design 6.1 only supports same-session
+// poll-vote round-trips (D-15 use case); cross-restart vote casting can
+// reuse this method once a persistent poll lookup lands in a later phase.
+func (a *Adapter) SendPollVote(ctx context.Context, target whatsapp.MessageRef, vote whatsapp.PollVote) (whatsapp.SendResult, error) {
+	chat, err := types.ParseJID(target.Chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	raw, ok := a.pollCache.Load(target.ID)
+	if !ok {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s: poll %q not in adapter cache (must be created in same process)", target.Chat, target.ID)
+	}
+	entry := raw.(*pollCacheEntry)
+	selected := make([]string, 0, len(vote.OptionIndices))
+	for _, idx := range vote.OptionIndices {
+		if idx < 0 || idx >= len(entry.options) {
+			return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s: option index %d out of range [0,%d)", target.Chat, idx, len(entry.options))
+		}
+		selected = append(selected, entry.options[idx])
+	}
+	pollInfo := &types.MessageInfo{
+		MessageSource: types.MessageSource{
+			Chat:     entry.chat,
+			Sender:   entry.sender,
+			IsFromMe: true,
+		},
+		ID:        entry.id,
+		Timestamp: entry.timestamp,
+	}
+	voteMsg, err := a.wa.BuildPollVote(ctx, pollInfo, selected)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote build chat=%s: %w", target.Chat, err)
+	}
+	// Per-send Ephemeral on a poll-vote: if non-zero, attach via the
+	// PollUpdateMessage's surrounding ContextInfo. PollUpdateMessage itself
+	// has no ContextInfo field; whatsmeow does not expose one for vote
+	// messages either. We honour Ephemeral when present by wrapping the
+	// vote in an EphemeralMessage envelope (matches inbound parsing).
+	if vote.Ephemeral > 0 {
+		voteMsg = &waE2E.Message{
+			EphemeralMessage: &waE2E.FutureProofMessage{Message: voteMsg},
+		}
+	}
+	resp, err := a.wa.SendMessage(ctx, chat, voteMsg)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote send chat=%s: %w", target.Chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// SendContact sends a vCard contact (D-04).
+func (a *Adapter) SendContact(ctx context.Context, chat whatsapp.JID, msg whatsapp.ContactSend) (whatsapp.SendResult, error) {
+	target, err := types.ParseJID(chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	resp, err := a.wa.SendMessage(ctx, target, buildContactMessage(msg))
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendContact chat=%s: %w", chat, err)
+	}
+	return whatsapp.SendResult{
+		ID:        resp.ID,
+		Sender:    wrapJID(resp.Sender),
+		Timestamp: resp.Timestamp,
+	}, nil
+}
+
+// SendLocation sends a location message (D-04).
+func (a *Adapter) SendLocation(ctx context.Context, chat whatsapp.JID, msg whatsapp.LocationSend) (whatsapp.SendResult, error) {
+	target, err := types.ParseJID(chat.String())
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("invalid chat JID: %w", err)
+	}
+	resp, err := a.wa.SendMessage(ctx, target, buildLocationMessage(msg))
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendLocation chat=%s: %w", chat, err)
 	}
 	return whatsapp.SendResult{
 		ID:        resp.ID,
