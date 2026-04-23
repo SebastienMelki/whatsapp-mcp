@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -341,75 +342,181 @@ func (r *TestRig) SendText(ctx context.Context, chat whatsapp.JID, text string) 
 	if r.Client == nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText: Client nil; call Start() first")
 	}
-	res, err := r.Client.SendText(ctx, chat, text)
+	res, err := r.Client.SendText(ctx, chat, whatsapp.TextSend{Body: text})
 	if err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText chat=%s: %w", chat.String(), err)
 	}
 	return res, nil
 }
 
-// SendMedia is a placeholder for media round-trip tests. The domain
-// WhatsAppClient interface does not yet expose a media-send method (only
-// SendText ships in Phase 6 Wave 2); extending the interface + whatsmeow
-// adapter with SendMedia/SendImage/SendVideo/etc. is its own upstream-friendly
-// PR. Until that lands, callers receive ErrUnsupportedSend and category tests
-// should t.Skipf with the same reason.
-//
-// Tracked as a Phase 6 deferred item — see
-// .planning/phases/06-integration-suite-docs-overhaul/deferred-items.md.
-func (r *TestRig) SendMedia(_ context.Context, _ whatsapp.JID, mediaType string, _ []byte, _ string) (whatsapp.SendResult, error) {
+// SendMedia uploads a media payload via the domain WhatsAppClient.SendMedia.
+// mediaType is one of "image"/"video"/"audio"/"document"/"sticker" (mapped to
+// the corresponding whatsapp.MediaType constant). Caption applies to
+// image/video/document; ignored otherwise per WhatsApp semantics.
+func (r *TestRig) SendMedia(ctx context.Context, chat whatsapp.JID, mediaType string, data []byte, caption string) (whatsapp.SendResult, error) {
 	if err := r.guardSend(); err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia: %w", err)
 	}
-	return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia(%s): %w", mediaType, ErrUnsupportedSend)
+	if r.Client == nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia: Client nil; call Start() first")
+	}
+	t, err := parseRigMediaType(mediaType)
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia: %w", err)
+	}
+	res, err := r.Client.SendMedia(ctx, chat, whatsapp.MediaUpload{Type: t, Data: data, Caption: caption})
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia(%s) chat=%s: %w", mediaType, chat, err)
+	}
+	return res, nil
 }
 
-// React is a placeholder — see SendMedia for rationale.
-func (r *TestRig) React(_ context.Context, _ whatsapp.JID, _ string, _ string) error {
+// React sets (or clears, when emoji is empty) a reaction on the message
+// identified by (chat, messageID). Anchor messages in integration tests are
+// always sent by the local user, so FromMe is hard-coded to true.
+func (r *TestRig) React(ctx context.Context, chat whatsapp.JID, messageID, emoji string) error {
 	if err := r.guardSend(); err != nil {
 		return fmt.Errorf("rig.React: %w", err)
 	}
-	return fmt.Errorf("rig.React: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return fmt.Errorf("rig.React: Client nil; call Start() first")
+	}
+	_, err := r.Client.React(ctx, whatsapp.MessageRef{Chat: chat, ID: messageID, FromMe: true}, emoji)
+	if err != nil {
+		return fmt.Errorf("rig.React chat=%s msgID=%s: %w", chat, messageID, err)
+	}
+	return nil
 }
 
-// Edit is a placeholder — see SendMedia for rationale.
-func (r *TestRig) Edit(_ context.Context, _ whatsapp.JID, _ string, _ string) error {
+// Edit replaces the body of (chat, messageID) with newText. Same FromMe=true
+// rationale as React.
+func (r *TestRig) Edit(ctx context.Context, chat whatsapp.JID, messageID, newText string) error {
 	if err := r.guardSend(); err != nil {
 		return fmt.Errorf("rig.Edit: %w", err)
 	}
-	return fmt.Errorf("rig.Edit: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return fmt.Errorf("rig.Edit: Client nil; call Start() first")
+	}
+	_, err := r.Client.Edit(ctx, whatsapp.MessageRef{Chat: chat, ID: messageID, FromMe: true}, newText)
+	if err != nil {
+		return fmt.Errorf("rig.Edit chat=%s msgID=%s: %w", chat, messageID, err)
+	}
+	return nil
 }
 
-// Revoke is a placeholder — see SendMedia for rationale.
-func (r *TestRig) Revoke(_ context.Context, _ whatsapp.JID, _ string) error {
+// Revoke deletes (chat, messageID) for all recipients.
+func (r *TestRig) Revoke(ctx context.Context, chat whatsapp.JID, messageID string) error {
 	if err := r.guardSend(); err != nil {
 		return fmt.Errorf("rig.Revoke: %w", err)
 	}
-	return fmt.Errorf("rig.Revoke: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return fmt.Errorf("rig.Revoke: Client nil; call Start() first")
+	}
+	_, err := r.Client.Revoke(ctx, whatsapp.MessageRef{Chat: chat, ID: messageID, FromMe: true})
+	if err != nil {
+		return fmt.Errorf("rig.Revoke chat=%s msgID=%s: %w", chat, messageID, err)
+	}
+	return nil
 }
 
-// SendPollCreate is a placeholder — see SendMedia for rationale.
-func (r *TestRig) SendPollCreate(_ context.Context, _ whatsapp.JID, _ string, _ []string) (whatsapp.SendResult, error) {
+// SendPollCreate sends a poll-creation message with the given name + options.
+// SelectableCount is fixed at 1 (single-choice) — multi-choice polls are not
+// exercised by the current integration suite.
+func (r *TestRig) SendPollCreate(ctx context.Context, chat whatsapp.JID, name string, options []string) (whatsapp.SendResult, error) {
 	if err := r.guardSend(); err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate: %w", err)
 	}
-	return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate: Client nil; call Start() first")
+	}
+	res, err := r.Client.SendPollCreate(ctx, chat, whatsapp.PollCreate{Name: name, Options: options, SelectableCount: 1})
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate chat=%s: %w", chat, err)
+	}
+	return res, nil
 }
 
-// SendContact is a placeholder — see SendMedia for rationale.
-func (r *TestRig) SendContact(_ context.Context, _ whatsapp.JID, _ string) (whatsapp.SendResult, error) {
+// SendPollVote casts votes (option indices) against the poll-creation message
+// referenced by target. Provided for future use; not exercised by 6.1's
+// existing round-trip tests (vote-from-second-device is a manual-assist step).
+func (r *TestRig) SendPollVote(ctx context.Context, target whatsapp.MessageRef, indices []int) (whatsapp.SendResult, error) {
+	if err := r.guardSend(); err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollVote: %w", err)
+	}
+	if r.Client == nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollVote: Client nil; call Start() first")
+	}
+	res, err := r.Client.SendPollVote(ctx, target, whatsapp.PollVote{OptionIndices: indices})
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollVote chat=%s: %w", target.Chat, err)
+	}
+	return res, nil
+}
+
+// SendContact sends a vCard contact message. The display name is extracted
+// from the vCard's FN: line, falling back to "Contact" when absent.
+func (r *TestRig) SendContact(ctx context.Context, chat whatsapp.JID, vcard string) (whatsapp.SendResult, error) {
 	if err := r.guardSend(); err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact: %w", err)
 	}
-	return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact: Client nil; call Start() first")
+	}
+	displayName := extractVcardFN(vcard)
+	res, err := r.Client.SendContact(ctx, chat, whatsapp.ContactSend{DisplayName: displayName, Vcard: vcard})
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact chat=%s: %w", chat, err)
+	}
+	return res, nil
 }
 
-// SendLocation is a placeholder — see SendMedia for rationale.
-func (r *TestRig) SendLocation(_ context.Context, _ whatsapp.JID, _ float64, _ float64, _ string) (whatsapp.SendResult, error) {
+// SendLocation sends a static-location message at (lat, lon) with an optional
+// place name.
+func (r *TestRig) SendLocation(ctx context.Context, chat whatsapp.JID, lat, lon float64, name string) (whatsapp.SendResult, error) {
 	if err := r.guardSend(); err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation: %w", err)
 	}
-	return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation: %w", ErrUnsupportedSend)
+	if r.Client == nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation: Client nil; call Start() first")
+	}
+	res, err := r.Client.SendLocation(ctx, chat, whatsapp.LocationSend{Latitude: lat, Longitude: lon, Name: name})
+	if err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation chat=%s: %w", chat, err)
+	}
+	return res, nil
+}
+
+// parseRigMediaType maps the TestRig's string media-type tag to the domain
+// whatsapp.MediaType constant. Returns an error for unknown labels so test
+// authors get a loud failure rather than a silent send of the wrong type.
+func parseRigMediaType(s string) (whatsapp.MediaType, error) {
+	switch s {
+	case "image":
+		return whatsapp.MediaImage, nil
+	case "video":
+		return whatsapp.MediaVideo, nil
+	case "audio":
+		return whatsapp.MediaAudio, nil
+	case "document":
+		return whatsapp.MediaDocument, nil
+	case "sticker":
+		return whatsapp.MediaSticker, nil
+	default:
+		return whatsapp.MediaUnknown, fmt.Errorf("unknown media type %q", s)
+	}
+}
+
+// extractVcardFN pulls the FN: field out of a vCard string. Returns
+// "Contact" when no FN line is present so SendContact always has a non-empty
+// display name to pass through to the adapter.
+func extractVcardFN(vcard string) string {
+	for _, line := range strings.Split(vcard, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "FN:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "FN:"))
+		}
+	}
+	return "Contact"
 }
 
 // WaitForMessage wraps WebhookReceiver.WaitFor with a MessageEventData
@@ -453,13 +560,6 @@ func (r *TestRig) guardSend() error {
 	harness.IntraSendDelay()
 	return nil
 }
-
-// ErrUnsupportedSend is returned by the placeholder sender helpers
-// (SendMedia / React / Edit / Revoke / SendPollCreate / SendContact /
-// SendLocation) whose underlying domain interface methods are not yet part of
-// WhatsAppClient. Category tests match this sentinel via errors.Is and
-// t.Skipf rather than failing.
-var ErrUnsupportedSend = fmt.Errorf("sender not yet wired on domain WhatsAppClient interface — tracked in Phase 6 deferred items")
 
 // matchesMessageID reports whether the envelope carries a message.* event
 // whose data.message_id equals target. Best-effort decode — malformed
