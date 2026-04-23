@@ -39,10 +39,9 @@ func TestRoundTrip_Quoted(t *testing.T) {
 		// Quoted reply via the domain interface directly — TestRig.SendText
 		// has no ReplyTo parameter and intentionally stays string-only to keep
 		// the rig API compact. Tests that need richer DTOs use rig.Client.
-		anchorRef := whatsapp.MessageRef{Chat: secondJID, ID: anchor.ID, FromMe: true}
 		reply, err := rig.Client.SendText(ctx, secondJID, whatsapp.TextSend{
 			Body:    "reply to " + anchor.ID,
-			ReplyTo: &anchorRef,
+			ReplyTo: &whatsapp.MessageRef{Chat: secondJID, ID: anchor.ID, FromMe: true},
 		})
 		require.NoError(t, err, "send quoted reply")
 		require.NotEmpty(t, reply.ID, "reply must return a message ID")
