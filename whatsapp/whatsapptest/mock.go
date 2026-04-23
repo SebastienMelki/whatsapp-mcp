@@ -18,6 +18,11 @@ import (
 // field is nil, the method returns a sensible zero-value default. Tests set
 // only the fields they care about.
 //
+// Send-side methods (SendText, SendMedia, React, Edit, Revoke, SendPollCreate,
+// SendPollVote, SendContact, SendLocation) additionally record their last
+// invocation arguments on exported LastXxx pointer fields (D-12). This lets
+// tests assert on the most recently sent payload without wiring an XxxFn.
+//
 // SetEventHandler captures the provided handler in the `handler` field; tests
 // drive domain event dispatch by calling Emit(evt), which invokes the
 // captured handler. No mutex is used — Phase 3 tests are single-goroutine.
@@ -28,9 +33,39 @@ type MockWhatsAppClient struct {
 	IsLoggedInFn   func() bool
 	GetQRChannelFn func(ctx context.Context) (<-chan whatsapp.QRItem, error)
 
-	// Messaging
-	SendTextFn         func(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error)
-	DecryptPollVoteFn  func(ctx context.Context, msg whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error)
+	// Messaging (D-08 breaking change: SendText takes TextSend DTO)
+	SendTextFn        func(ctx context.Context, chat whatsapp.JID, msg whatsapp.TextSend) (whatsapp.SendResult, error)
+	LastSendText      *whatsapp.TextSend
+	DecryptPollVoteFn func(ctx context.Context, msg whatsapp.IncomingMessage) (whatsapp.PollVoteResult, error)
+
+	// New senders (D-01..D-04). Each method records its last call on the
+	// LastXxx field before delegating to the corresponding Fn override.
+	SendMediaFn   func(ctx context.Context, chat whatsapp.JID, msg whatsapp.MediaUpload) (whatsapp.SendResult, error)
+	LastSendMedia *whatsapp.MediaUpload
+
+	ReactFn         func(ctx context.Context, target whatsapp.MessageRef, emoji string) (whatsapp.SendResult, error)
+	LastReactTarget *whatsapp.MessageRef
+	LastReactEmoji  string
+
+	EditFn         func(ctx context.Context, target whatsapp.MessageRef, newText string) (whatsapp.SendResult, error)
+	LastEditTarget *whatsapp.MessageRef
+	LastEditText   string
+
+	RevokeFn         func(ctx context.Context, target whatsapp.MessageRef) (whatsapp.SendResult, error)
+	LastRevokeTarget *whatsapp.MessageRef
+
+	SendPollCreateFn   func(ctx context.Context, chat whatsapp.JID, msg whatsapp.PollCreate) (whatsapp.SendResult, error)
+	LastSendPollCreate *whatsapp.PollCreate
+
+	SendPollVoteFn     func(ctx context.Context, target whatsapp.MessageRef, vote whatsapp.PollVote) (whatsapp.SendResult, error)
+	LastSendPollVote   *whatsapp.PollVote
+	LastPollVoteTarget *whatsapp.MessageRef
+
+	SendContactFn   func(ctx context.Context, chat whatsapp.JID, msg whatsapp.ContactSend) (whatsapp.SendResult, error)
+	LastSendContact *whatsapp.ContactSend
+
+	SendLocationFn   func(ctx context.Context, chat whatsapp.JID, msg whatsapp.LocationSend) (whatsapp.SendResult, error)
+	LastSendLocation *whatsapp.LocationSend
 
 	// History
 	RequestHistorySyncFn func(ctx context.Context, last whatsapp.LastKnownMessage, count int) error
@@ -91,11 +126,88 @@ func (m *MockWhatsAppClient) GetQRChannel(ctx context.Context) (<-chan whatsapp.
 
 // --- Messaging ---
 
-// SendText delegates to SendTextFn if set; otherwise returns zero SendResult
-// and nil error.
-func (m *MockWhatsAppClient) SendText(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error) {
+// SendText records msg on LastSendText then delegates to SendTextFn if set;
+// otherwise returns zero SendResult and nil error. D-08 breaking change:
+// signature accepts a TextSend DTO instead of a bare string.
+func (m *MockWhatsAppClient) SendText(ctx context.Context, chat whatsapp.JID, msg whatsapp.TextSend) (whatsapp.SendResult, error) {
+	m.LastSendText = &msg
 	if m.SendTextFn != nil {
-		return m.SendTextFn(ctx, chat, text)
+		return m.SendTextFn(ctx, chat, msg)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// SendMedia records msg on LastSendMedia then delegates to SendMediaFn if set.
+func (m *MockWhatsAppClient) SendMedia(ctx context.Context, chat whatsapp.JID, msg whatsapp.MediaUpload) (whatsapp.SendResult, error) {
+	m.LastSendMedia = &msg
+	if m.SendMediaFn != nil {
+		return m.SendMediaFn(ctx, chat, msg)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// React records target/emoji then delegates to ReactFn if set. D-02.
+func (m *MockWhatsAppClient) React(ctx context.Context, target whatsapp.MessageRef, emoji string) (whatsapp.SendResult, error) {
+	m.LastReactTarget = &target
+	m.LastReactEmoji = emoji
+	if m.ReactFn != nil {
+		return m.ReactFn(ctx, target, emoji)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// Edit records target/newText then delegates to EditFn if set. D-02.
+func (m *MockWhatsAppClient) Edit(ctx context.Context, target whatsapp.MessageRef, newText string) (whatsapp.SendResult, error) {
+	m.LastEditTarget = &target
+	m.LastEditText = newText
+	if m.EditFn != nil {
+		return m.EditFn(ctx, target, newText)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// Revoke records target then delegates to RevokeFn if set. D-02.
+func (m *MockWhatsAppClient) Revoke(ctx context.Context, target whatsapp.MessageRef) (whatsapp.SendResult, error) {
+	m.LastRevokeTarget = &target
+	if m.RevokeFn != nil {
+		return m.RevokeFn(ctx, target)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// SendPollCreate records msg then delegates to SendPollCreateFn if set. D-03.
+func (m *MockWhatsAppClient) SendPollCreate(ctx context.Context, chat whatsapp.JID, msg whatsapp.PollCreate) (whatsapp.SendResult, error) {
+	m.LastSendPollCreate = &msg
+	if m.SendPollCreateFn != nil {
+		return m.SendPollCreateFn(ctx, chat, msg)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// SendPollVote records target+vote then delegates to SendPollVoteFn if set. D-03.
+func (m *MockWhatsAppClient) SendPollVote(ctx context.Context, target whatsapp.MessageRef, vote whatsapp.PollVote) (whatsapp.SendResult, error) {
+	m.LastPollVoteTarget = &target
+	m.LastSendPollVote = &vote
+	if m.SendPollVoteFn != nil {
+		return m.SendPollVoteFn(ctx, target, vote)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// SendContact records msg then delegates to SendContactFn if set. D-04.
+func (m *MockWhatsAppClient) SendContact(ctx context.Context, chat whatsapp.JID, msg whatsapp.ContactSend) (whatsapp.SendResult, error) {
+	m.LastSendContact = &msg
+	if m.SendContactFn != nil {
+		return m.SendContactFn(ctx, chat, msg)
+	}
+	return whatsapp.SendResult{}, nil
+}
+
+// SendLocation records msg then delegates to SendLocationFn if set. D-04.
+func (m *MockWhatsAppClient) SendLocation(ctx context.Context, chat whatsapp.JID, msg whatsapp.LocationSend) (whatsapp.SendResult, error) {
+	m.LastSendLocation = &msg
+	if m.SendLocationFn != nil {
+		return m.SendLocationFn(ctx, chat, msg)
 	}
 	return whatsapp.SendResult{}, nil
 }
@@ -208,3 +320,8 @@ func (m *MockWhatsAppClient) Emit(evt whatsapp.Event) {
 		m.handler(evt)
 	}
 }
+
+// Compile-time assertion that MockWhatsAppClient satisfies the full
+// whatsapp.WhatsAppClient interface. Any new method added to the interface
+// must be reflected here, or this line fails at build time.
+var _ whatsapp.WhatsAppClient = (*MockWhatsAppClient)(nil)

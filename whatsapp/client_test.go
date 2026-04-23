@@ -20,7 +20,7 @@ func TestSendTextMessage_PersistsLocally(t *testing.T) {
 
 	ownJID := whatsapp.MustParseJID("1234567890@s.whatsapp.net")
 	sentAt := time.Unix(1_700_400_000, 0).UTC()
-	mock.SendTextFn = func(_ context.Context, _ whatsapp.JID, _ string) (whatsapp.SendResult, error) {
+	mock.SendTextFn = func(_ context.Context, _ whatsapp.JID, _ whatsapp.TextSend) (whatsapp.SendResult, error) {
 		return whatsapp.SendResult{
 			ID:        "MSG_SENT_1",
 			Sender:    ownJID,
