@@ -279,7 +279,7 @@ func (c *Client) SendTextMessage(ctx context.Context, chatJID string, text strin
 		return err
 	}
 
-	res, err := c.wa.SendText(ctx, target, text)
+	res, err := c.wa.SendText(ctx, target, TextSend{Body: text})
 	if err != nil {
 		return err
 	}

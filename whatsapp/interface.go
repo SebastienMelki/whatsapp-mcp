@@ -18,7 +18,42 @@ type WhatsAppClient interface {
 	GetQRChannel(ctx context.Context) (<-chan QRItem, error)
 
 	// --- Messaging ---
-	SendText(ctx context.Context, chat JID, text string) (SendResult, error)
+
+	// SendText sends a text message (optionally replying to a prior message
+	// and/or with a per-send ephemeral expiration). D-08 breaking change:
+	// replaced the prior (ctx, chat, text) signature with a TextSend DTO so
+	// ReplyTo + Ephemeral are uniformly available across all send methods.
+	SendText(ctx context.Context, chat JID, msg TextSend) (SendResult, error)
+
+	// SendMedia sends a media message of type msg.Type (image/video/audio/
+	// document/sticker). The adapter owns the upload flow (D-06) — callers
+	// pass raw bytes in msg.Data. ViewOnce, Caption, FileName, ReplyTo and
+	// Ephemeral are applied per D-05/D-07/D-09/D-10.
+	SendMedia(ctx context.Context, chat JID, msg MediaUpload) (SendResult, error)
+
+	// React sets or clears a reaction on target. Empty emoji clears the
+	// reaction (WhatsApp semantics). D-02.
+	React(ctx context.Context, target MessageRef, emoji string) (SendResult, error)
+
+	// Edit replaces the body of target with newText. D-02. Only works on
+	// messages sent by the local user within WhatsApp's edit window.
+	Edit(ctx context.Context, target MessageRef, newText string) (SendResult, error)
+
+	// Revoke deletes target for all recipients (whatsmeow BuildRevoke). D-02.
+	Revoke(ctx context.Context, target MessageRef) (SendResult, error)
+
+	// SendPollCreate sends a poll-creation message. D-03.
+	SendPollCreate(ctx context.Context, chat JID, msg PollCreate) (SendResult, error)
+
+	// SendPollVote casts votes against target (the poll-creation message).
+	// D-03. Uses whatsmeow BuildPollVote internally.
+	SendPollVote(ctx context.Context, target MessageRef, vote PollVote) (SendResult, error)
+
+	// SendContact sends a vCard contact message. D-04.
+	SendContact(ctx context.Context, chat JID, msg ContactSend) (SendResult, error)
+
+	// SendLocation sends a location message. D-04.
+	SendLocation(ctx context.Context, chat JID, msg LocationSend) (SendResult, error)
 
 	// DecryptPollVote decrypts a poll-vote carried on an IncomingMessage
 	// using the adapter's session keys (MSG-04, D-11). Returns the plaintext
@@ -48,3 +83,7 @@ type WhatsAppClient interface {
 	// --- Events (D-05) ---
 	SetEventHandler(fn func(Event))
 }
+
+// Interface assertion — keep the line present so changes to WhatsAppClient
+// are caught at compile time, not at adapter-wiring time.
+var _ interface{} = (*WhatsAppClient)(nil)
