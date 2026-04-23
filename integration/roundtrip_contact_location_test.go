@@ -4,19 +4,23 @@ package integration
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
+	"whatsapp-mcp/webhook"
 	"whatsapp-mcp/whatsapp"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// TestRoundTrip_Contact covers MSG-08 (vCard contact) and MSG-09 (static +
-// live location). SendContact and SendLocation both return ErrUnsupportedSend
-// today (deferred item #1); rows skip cleanly so developers see which
-// domain-interface methods still need adding.
+// TestRoundTrip_Contact covers MSG-08 (vCard contact) and MSG-09 (static
+// location). After Phase 6.1 both senders are part of the domain
+// WhatsAppClient interface; the test sends real payloads and asserts the
+// echoed message.received webhook carries the matching MessageID and
+// category-specific fields (vcard_content / location_lat / location_lng).
+//
+// Live-location remains a deferred item (no domain helper for start/stop).
 func TestRoundTrip_Contact(t *testing.T) {
 	rig := RequireWhatsApp(t)
 	require.NoError(t, rig.Start())
@@ -35,21 +39,30 @@ func TestRoundTrip_Contact(t *testing.T) {
 		run  func(t *testing.T, ctx context.Context)
 	}{
 		{"vCard contact", func(t *testing.T, ctx context.Context) {
-			_, err := rig.SendContact(ctx, secondJID, vcard)
-			if errors.Is(err, ErrUnsupportedSend) {
-				t.Skipf("SendContact: %v", err)
-			}
-			require.NoError(t, err)
+			res, err := rig.SendContact(ctx, secondJID, vcard)
+			require.NoError(t, err, "rig.SendContact")
+			require.NotEmpty(t, res.ID, "contact send must return a message ID")
+
+			data, ok := rig.WaitForMessage(secondJID.String(), func(d webhook.MessageEventData) bool {
+				return d.MessageID == res.ID
+			}, 30*time.Second)
+			require.True(t, ok, "webhook for contact msgID=%s not received", res.ID)
+			assert.NotEmpty(t, data.VCardContent, "vcard_content should be populated for contact send")
 		}},
 		{"static location", func(t *testing.T, ctx context.Context) {
-			_, err := rig.SendLocation(ctx, secondJID, 37.7749, -122.4194, "San Francisco")
-			if errors.Is(err, ErrUnsupportedSend) {
-				t.Skipf("SendLocation: %v", err)
-			}
-			require.NoError(t, err)
+			res, err := rig.SendLocation(ctx, secondJID, 37.7749, -122.4194, "San Francisco")
+			require.NoError(t, err, "rig.SendLocation")
+			require.NotEmpty(t, res.ID, "location send must return a message ID")
+
+			data, ok := rig.WaitForMessage(secondJID.String(), func(d webhook.MessageEventData) bool {
+				return d.MessageID == res.ID
+			}, 30*time.Second)
+			require.True(t, ok, "webhook for location msgID=%s not received", res.ID)
+			assert.InDelta(t, 37.7749, data.LocationLat, 0.0001, "location_lat should round-trip")
+			assert.InDelta(t, -122.4194, data.LocationLng, 0.0001, "location_lng should round-trip")
 		}},
 		{"live location start+stop", func(t *testing.T, _ context.Context) {
-			t.Skipf("live-location requires dedicated start/stop methods; deferred item #1")
+			t.Skipf("live-location requires dedicated start/stop methods on the domain interface; not in 6.1 scope")
 		}},
 	}
 
@@ -59,7 +72,7 @@ func TestRoundTrip_Contact(t *testing.T) {
 			if err := rig.Breaker.Check(); err != nil {
 				t.Skipf("circuit breaker already tripped: %v", err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			tc.run(t, ctx)
 		})
