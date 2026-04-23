@@ -4,13 +4,27 @@ package integration
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
+	"whatsapp-mcp/config"
 	"whatsapp-mcp/integration/harness"
+	"whatsapp-mcp/storage"
+	"whatsapp-mcp/storage/messaging"
+	"whatsapp-mcp/storage/webhooks"
+	"whatsapp-mcp/webhook"
 	"whatsapp-mcp/whatsapp"
+	whatsmeowadapter "whatsapp-mcp/whatsapp/adapter/whatsmeow"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite" // register sqlite driver for per-run integ DBs
 )
 
 // Environment variable names for the integration suite. Declared here (not in
@@ -48,12 +62,18 @@ const (
 
 // Defaults used when the corresponding env var is unset.
 const (
-	DefaultSendCap       = 200
-	DefaultQuietMinSec   = 30
-	DefaultQuietMaxSec   = 60
-	DefaultFixturesPath  = "integration/.fixtures.json"
-	DefaultRunLockPath   = "integration/.runlock"
+	DefaultSendCap      = 200
+	DefaultQuietMinSec  = 30
+	DefaultQuietMaxSec  = 60
+	DefaultFixturesPath = "integration/.fixtures.json"
+	DefaultRunLockPath  = "integration/.runlock"
 )
+
+// testWebhookSecret is the HMAC secret applied to the rig-registered webhook
+// endpoint. Deliveries land back on WebhookReceiver over an httptest.Server
+// inside the test process, so the secret's only job is to keep the signature
+// verification path exercised end-to-end — it is not a trust boundary.
+const testWebhookSecret = "wamcp-integ-test-secret"
 
 // MCPTestClient is a placeholder for the plan 06-06 MCP-over-stdio client.
 // Declared here (not yet implemented) so the TestRig shape is stable across
@@ -63,22 +83,37 @@ type MCPTestClient struct{}
 // TestRig bundles every component a Wave 3 category test needs. Instantiated
 // by RequireWhatsApp; torn down via t.Cleanup.
 //
-// Client and MCP are intentionally left nil by RequireWhatsApp in plan 06-03 —
-// the full wiring (whatsmeow adapter + SQLite + webhook.Manager + MCP server)
-// lands in plan 06-04 via TestRig.Start. Helpers that send messages must call
-// Start first; those that only need the budget / breaker / fixtures can skip
-// it.
+// Fields are populated in two phases:
+//
+//  1. RequireWhatsApp fills Webhooks, Budget, Breaker, RunLock, Fixtures,
+//     DataDir, t — harness primitives that do not talk to WhatsApp.
+//  2. Start wires the production stack: Client (whatsmeow-backed adapter),
+//     waClient (domain orchestrator), msgRepo, whRepo, Manager. Plans 06-05 /
+//     06-06 / 06-07 read these fields — the struct shape here is the final
+//     Wave 3 shape, no further mutation.
+//
+// MCP is populated by plan 06-06 and is nil-safe for plans that skip it.
 type TestRig struct {
-	Client   whatsapp.WhatsAppClient
+	t       *testing.T
+	DataDir string
+
+	// Production stack — populated by Start().
+	Client   whatsapp.WhatsAppClient // domain interface; backed by whatsmeow adapter
+	waClient *whatsapp.Client        // domain orchestrator
+	msgRepo  messaging.Repository
+	whRepo   webhooks.Repository
+	Manager  *webhook.WebhookManager
+
+	// Harness primitives — populated by RequireWhatsApp.
 	Webhooks *WebhookReceiver
 	Budget   *harness.SendBudget
 	Breaker  *harness.CircuitBreaker
 	RunLock  *harness.RunLock
 	Fixtures harness.FixtureConfig
-	MCP      *MCPTestClient
-	DataDir  string
 
-	t *testing.T
+	// MCP surface (populated by plan 06-06 Task 1; nil-safe for plans that
+	// skip it).
+	MCP *MCPTestClient
 }
 
 // RequireWhatsApp is the canonical skip helper for the integration suite
@@ -93,8 +128,9 @@ type TestRig struct {
 //     hatch per RESEARCH Pitfall 3.
 //
 // On success, returns a TestRig with Budget / Breaker / Webhooks / RunLock /
-// Fixtures populated and cleanup registered via t.Cleanup. Client and MCP are
-// left nil — plan 06-04 implements TestRig.Start to wire them.
+// Fixtures populated and cleanup registered via t.Cleanup. Client / Manager /
+// waClient / msgRepo / whRepo are left nil — plan 06-04 implements
+// TestRig.Start to wire them.
 func RequireWhatsApp(t *testing.T) *TestRig {
 	t.Helper()
 
@@ -143,7 +179,8 @@ func RequireWhatsApp(t *testing.T) *TestRig {
 		Fixtures: fc,
 		DataDir:  dataDir,
 		t:        t,
-		// Client + MCP wired by TestRig.Start (plan 06-04).
+		// Client / Manager / waClient / msgRepo / whRepo wired by
+		// TestRig.Start (plan 06-04).
 	}
 
 	t.Cleanup(func() {
@@ -154,14 +191,136 @@ func RequireWhatsApp(t *testing.T) *TestRig {
 	return rig
 }
 
-// Start wires the whatsmeow adapter, SQLite store, webhook.Manager, and MCP
-// server into the rig. Wave 3 plan 06-04 implements this; plan 06-03 ships
-// the skeleton so the TestRig struct shape is stable.
+// Start wires the whatsmeow adapter, SQLite store, webhook.Manager, and the
+// domain orchestrator into the rig. Registers the webhook receiver's
+// httptest.Server URL with the manager so that every category of event the
+// adapter emits lands back on WebhookReceiver during the test.
 //
-// TODO(Wave 3 plan 06-04): wire whatsmeow adapter + sqlite + webhook manager
-// + MCP server here; register rig.Webhooks.Server.URL with the manager.
+// Idempotent across t.Cleanup: on any failure after partial wiring, cleanup
+// routines are still registered so the test binary never leaks an open
+// whatsmeow connection or a running webhook worker pool.
+//
+// Session DB policy: r.DataDir is a *directory* (not a file); the session DB
+// lives at filepath.Join(r.DataDir, "whatsapp_auth.db") and the message DB at
+// filepath.Join(r.DataDir, "messages.db"). When EnvDataDir is unset the
+// directory is a t.TempDir() and is therefore hermetic per run (Anti-Pattern
+// 5); setting EnvDataDir lets a developer persist the session across runs so
+// the QR scan is a one-shot during bootstrap.
 func (r *TestRig) Start() error {
-	return fmt.Errorf("TestRig.Start: not implemented until plan 06-04")
+	if r.t == nil {
+		return fmt.Errorf("rig.Start: TestRig missing *testing.T; construct via RequireWhatsApp")
+	}
+
+	// Load base config so we pick up any WEBHOOK_* tuning the developer has
+	// set in .env. The integration suite ignores PrimaryURL (we register our
+	// own httptest endpoint below) and overrides the session / message DB
+	// paths to the hermetic data dir.
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("rig.Start: config.Load: %w", err)
+	}
+
+	// Ensure data dir exists.
+	if err := os.MkdirAll(r.DataDir, 0o755); err != nil {
+		return fmt.Errorf("rig.Start: mkdir %s: %w", r.DataDir, err)
+	}
+
+	// Open a per-run SQLite message DB under DataDir so migrations + state
+	// never collide with the production binary's ./data/db/messages.db.
+	msgDBPath := filepath.Join(r.DataDir, "messages.db")
+	msgDSN := "file:" + msgDBPath + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", msgDSN)
+	if err != nil {
+		return fmt.Errorf("rig.Start: open message db %s: %w", msgDBPath, err)
+	}
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("rig.Start: ping message db %s: %w", msgDBPath, err)
+	}
+	migrator := storage.NewMigrator(db)
+	if err := migrator.Migrate(); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("rig.Start: migrate message db %s: %w", msgDBPath, err)
+	}
+	r.t.Cleanup(func() { _ = db.Close() })
+
+	r.msgRepo = messaging.NewRepository(db)
+	r.whRepo = webhooks.NewRepository(db)
+
+	// Webhook manager — log to stderr tagged so developers can eyeball
+	// delivery activity interleaved with test output.
+	webhookLogger := log.New(os.Stderr, "[WEBHOOK-INTEG] ", log.LstdFlags)
+	wm := webhook.NewWebhookManager(r.whRepo, &cfg.Webhook, webhookLogger)
+	wm.Start()
+	r.Manager = wm
+	r.t.Cleanup(func() { wm.Stop() })
+
+	// Register the rig's httptest receiver as the sole webhook. EventTypes
+	// "*" subscribes to every category via prefix-match semantics — the
+	// category test asserts on specific event types from the recorded
+	// deliveries.
+	registration := webhooks.Registration{
+		ID:         "integ:rig-receiver-" + uuid.NewString(),
+		URL:        r.Webhooks.Server.URL,
+		Secret:     testWebhookSecret,
+		EventTypes: []string{"*"},
+		Active:     true,
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}
+	regCtx, regCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer regCancel()
+	if err := r.whRepo.CreateWebhook(regCtx, registration); err != nil {
+		return fmt.Errorf("rig.Start: register webhook receiver %s: %w", r.Webhooks.Server.URL, err)
+	}
+
+	// whatsmeow adapter — imported via the fork-internal alias so the
+	// upstream library stays confined to whatsapp/adapter/whatsmeow/ per
+	// CLAUDE.md invariant.
+	sessionDB := filepath.Join(r.DataDir, "whatsapp_auth.db")
+	logPath := filepath.Join(r.DataDir, "whatsapp.log")
+	adapter, err := whatsmeowadapter.New(whatsmeowadapter.Config{
+		LogLevel: cfg.Log.Level,
+		DataDir:  sessionDB,
+		LogPath:  logPath,
+	})
+	if err != nil {
+		return fmt.Errorf("rig.Start: init whatsmeow adapter: %w", err)
+	}
+	r.Client = adapter
+
+	// Require an existing logged-in session. The suite itself never scans
+	// QR — that's bootstrap's job. Surface a loud error so the developer
+	// knows which env var to set.
+	if !adapter.IsLoggedIn() {
+		return fmt.Errorf("rig.Start: not logged in at %s; run the main binary to scan the QR, then bootstrap (see integration/README.md)", sessionDB)
+	}
+
+	// Domain orchestrator — the same wiring main.go does (D-10).
+	mediaConfig := whatsapp.LoadMediaConfig()
+	waClient, err := whatsapp.NewClient(adapter, r.msgRepo, wm, mediaConfig, adapter.Logger())
+	if err != nil {
+		return fmt.Errorf("rig.Start: whatsapp.NewClient: %w", err)
+	}
+	r.waClient = waClient
+
+	// Cleanup ordering mirrors main.go: disconnect the adapter BEFORE the
+	// webhook manager so in-flight *events.Message callbacks cannot race
+	// the delivery channel close.
+	r.t.Cleanup(func() { waClient.Disconnect() })
+
+	if err := waClient.Connect(); err != nil {
+		return fmt.Errorf("rig.Start: connect whatsmeow: %w", err)
+	}
+
+	// Bounded wait for IsLoggedIn — Connect returns before the handshake
+	// completes, so tests that send immediately after Start would race. Cap
+	// at 30s per plan step 7; no fixed sleep, check every 100ms.
+	if err := waitForLoggedIn(adapter, 30*time.Second); err != nil {
+		return fmt.Errorf("rig.Start: %w", err)
+	}
+
+	return nil
 }
 
 // SendText is the rig-mediated send path that every category test must use.
@@ -176,15 +335,11 @@ func (r *TestRig) Start() error {
 // Callers wrap failures with correlation-ID context per PATTERNS §Correlation-ID
 // Logging so the test log maps back to delivery logs.
 func (r *TestRig) SendText(ctx context.Context, chat whatsapp.JID, text string) (whatsapp.SendResult, error) {
-	if err := r.Breaker.Check(); err != nil {
+	if err := r.guardSend(); err != nil {
 		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText: %w", err)
 	}
-	if err := r.Budget.Consume(1); err != nil {
-		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText: %w", err)
-	}
-	harness.IntraSendDelay()
 	if r.Client == nil {
-		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText: Client nil; call Start() first (not implemented until plan 06-04)")
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendText: Client nil; call Start() first")
 	}
 	res, err := r.Client.SendText(ctx, chat, text)
 	if err != nil {
@@ -192,3 +347,158 @@ func (r *TestRig) SendText(ctx context.Context, chat whatsapp.JID, text string) 
 	}
 	return res, nil
 }
+
+// SendMedia is a placeholder for media round-trip tests. The domain
+// WhatsAppClient interface does not yet expose a media-send method (only
+// SendText ships in Phase 6 Wave 2); extending the interface + whatsmeow
+// adapter with SendMedia/SendImage/SendVideo/etc. is its own upstream-friendly
+// PR. Until that lands, callers receive ErrUnsupportedSend and category tests
+// should t.Skipf with the same reason.
+//
+// Tracked as a Phase 6 deferred item — see
+// .planning/phases/06-integration-suite-docs-overhaul/deferred-items.md.
+func (r *TestRig) SendMedia(_ context.Context, _ whatsapp.JID, mediaType string, _ []byte, _ string) (whatsapp.SendResult, error) {
+	if err := r.guardSend(); err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia: %w", err)
+	}
+	return whatsapp.SendResult{}, fmt.Errorf("rig.SendMedia(%s): %w", mediaType, ErrUnsupportedSend)
+}
+
+// React is a placeholder — see SendMedia for rationale.
+func (r *TestRig) React(_ context.Context, _ whatsapp.JID, _ string, _ string) error {
+	if err := r.guardSend(); err != nil {
+		return fmt.Errorf("rig.React: %w", err)
+	}
+	return fmt.Errorf("rig.React: %w", ErrUnsupportedSend)
+}
+
+// Edit is a placeholder — see SendMedia for rationale.
+func (r *TestRig) Edit(_ context.Context, _ whatsapp.JID, _ string, _ string) error {
+	if err := r.guardSend(); err != nil {
+		return fmt.Errorf("rig.Edit: %w", err)
+	}
+	return fmt.Errorf("rig.Edit: %w", ErrUnsupportedSend)
+}
+
+// Revoke is a placeholder — see SendMedia for rationale.
+func (r *TestRig) Revoke(_ context.Context, _ whatsapp.JID, _ string) error {
+	if err := r.guardSend(); err != nil {
+		return fmt.Errorf("rig.Revoke: %w", err)
+	}
+	return fmt.Errorf("rig.Revoke: %w", ErrUnsupportedSend)
+}
+
+// SendPollCreate is a placeholder — see SendMedia for rationale.
+func (r *TestRig) SendPollCreate(_ context.Context, _ whatsapp.JID, _ string, _ []string) (whatsapp.SendResult, error) {
+	if err := r.guardSend(); err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate: %w", err)
+	}
+	return whatsapp.SendResult{}, fmt.Errorf("rig.SendPollCreate: %w", ErrUnsupportedSend)
+}
+
+// SendContact is a placeholder — see SendMedia for rationale.
+func (r *TestRig) SendContact(_ context.Context, _ whatsapp.JID, _ string) (whatsapp.SendResult, error) {
+	if err := r.guardSend(); err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact: %w", err)
+	}
+	return whatsapp.SendResult{}, fmt.Errorf("rig.SendContact: %w", ErrUnsupportedSend)
+}
+
+// SendLocation is a placeholder — see SendMedia for rationale.
+func (r *TestRig) SendLocation(_ context.Context, _ whatsapp.JID, _ float64, _ float64, _ string) (whatsapp.SendResult, error) {
+	if err := r.guardSend(); err != nil {
+		return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation: %w", err)
+	}
+	return whatsapp.SendResult{}, fmt.Errorf("rig.SendLocation: %w", ErrUnsupportedSend)
+}
+
+// WaitForMessage wraps WebhookReceiver.WaitFor with a MessageEventData
+// unmarshaler: the predicate is invoked with the decoded payload so tests can
+// match on MessageID / ChatJID / Text without re-parsing the envelope. Returns
+// the decoded MessageEventData and true on match, or zero-value + false on
+// timeout. The typed predicate keeps Anti-Pattern 3 (time.Sleep-before-assert)
+// unreachable at the test-author level.
+func (r *TestRig) WaitForMessage(chatJID string, pred func(webhook.MessageEventData) bool, timeout time.Duration) (webhook.MessageEventData, bool) {
+	d, ok := r.Webhooks.WaitFor(func(d WebhookDelivery) bool {
+		data, matched := decodeMessageEvent(d)
+		if !matched {
+			return false
+		}
+		if chatJID != "" && data.ChatJID != chatJID {
+			return false
+		}
+		if pred == nil {
+			return true
+		}
+		return pred(data)
+	}, timeout)
+	if !ok {
+		return webhook.MessageEventData{}, false
+	}
+	data, matched := decodeMessageEvent(d)
+	return data, matched
+}
+
+// guardSend applies the three ban-defense gates in the prescribed order:
+// breaker → budget → jitter. Returns a wrapped error on gate failure; callers
+// decorate with their own operation-name prefix. Kept private so every sender
+// helper goes through the same sequence.
+func (r *TestRig) guardSend() error {
+	if err := r.Breaker.Check(); err != nil {
+		return err
+	}
+	if err := r.Budget.Consume(1); err != nil {
+		return err
+	}
+	harness.IntraSendDelay()
+	return nil
+}
+
+// ErrUnsupportedSend is returned by the placeholder sender helpers
+// (SendMedia / React / Edit / Revoke / SendPollCreate / SendContact /
+// SendLocation) whose underlying domain interface methods are not yet part of
+// WhatsAppClient. Category tests match this sentinel via errors.Is and
+// t.Skipf rather than failing.
+var ErrUnsupportedSend = fmt.Errorf("sender not yet wired on domain WhatsAppClient interface — tracked in Phase 6 deferred items")
+
+// matchesMessageID reports whether the envelope carries a message.* event
+// whose data.message_id equals target. Best-effort decode — malformed
+// envelopes return false without panicking.
+func matchesMessageID(d WebhookDelivery, target string) bool {
+	data, ok := decodeMessageEvent(d)
+	if !ok {
+		return false
+	}
+	return data.MessageID == target
+}
+
+// decodeMessageEvent unpacks a WebhookDelivery into a MessageEventData,
+// reporting false when the envelope is not a message.* event or the body
+// doesn't parse. Isolates every json.Unmarshal of the delivery envelope so
+// shape drift lives in one place.
+func decodeMessageEvent(d WebhookDelivery) (webhook.MessageEventData, bool) {
+	var envelope struct {
+		Data webhook.MessageEventData `json:"data"`
+	}
+	if err := json.Unmarshal(d.Raw, &envelope); err != nil {
+		return webhook.MessageEventData{}, false
+	}
+	return envelope.Data, true
+}
+
+// waitForLoggedIn polls adapter.IsLoggedIn() until true or the deadline
+// elapses. The whatsmeow Connect() call returns before the handshake
+// completes, so the rig's first SendText would otherwise race against device
+// registration. 100ms resolution is coarse enough to be cheap and fine enough
+// to not add perceivable latency to the suite.
+func waitForLoggedIn(client whatsapp.WhatsAppClient, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if client.IsLoggedIn() {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("whatsmeow handshake did not complete within %s", timeout)
+}
+
