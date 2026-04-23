@@ -3,3 +3,5 @@ qr.png
 .env
 .planning/
 whatsapp-mcp
+integration/.fixtures.json
+integration/.runlock
