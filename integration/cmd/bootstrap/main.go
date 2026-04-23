@@ -184,7 +184,7 @@ func seed() error {
 	// plan 06-06 for get_reactions / get_receipts / get_poll_votes — it MUST
 	// be populated here (action step 10).
 	seedText := "WAMCP_INTEG seed " + time.Now().UTC().Format(time.RFC3339)
-	res, err := client.SendText(ctx, second, seedText)
+	res, err := client.SendText(ctx, second, whatsapp.TextSend{Body: seedText})
 	if err != nil {
 		return fmt.Errorf("send seed message: %w", err)
 	}
