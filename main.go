@@ -241,7 +241,7 @@ func main() {
 	})
 
 	// Webhook management API
-	webhookHandler := webhook.NewHandler(webhookManager, whRepo, apiKey)
+	webhookHandler := webhook.NewHandler(webhookManager, whRepo, apiKey, webhookConfig.AllowPrivateTargets)
 
 	mux.HandleFunc("/api/webhooks", func(w http.ResponseWriter, r *http.Request) {
 		if !webhookHandler.ValidateAuth(r) {

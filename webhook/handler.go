@@ -24,9 +24,10 @@ import (
 
 // Handler handles HTTP API requests for webhook management.
 type Handler struct {
-	manager *WebhookManager
-	repo    webhooks.Repository
-	apiKey  string
+	manager      *WebhookManager
+	repo         webhooks.Repository
+	apiKey       string
+	allowPrivate bool
 }
 
 // errorResponse writes a properly escaped JSON error response.
@@ -40,12 +41,15 @@ func errorResponse(w http.ResponseWriter, message string, statusCode int) {
 	}
 }
 
-// NewHandler creates a new webhook HTTP handler.
-func NewHandler(manager *WebhookManager, repo webhooks.Repository, apiKey string) *Handler {
+// NewHandler creates a new webhook HTTP handler. Private/loopback/link-local
+// targets are rejected at registration time unless allowPrivate is true
+// (sourced from WebhookConfig.AllowPrivateTargets / WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS).
+func NewHandler(manager *WebhookManager, repo webhooks.Repository, apiKey string, allowPrivate bool) *Handler {
 	return &Handler{
-		manager: manager,
-		repo:    repo,
-		apiKey:  apiKey,
+		manager:      manager,
+		repo:         repo,
+		apiKey:       apiKey,
+		allowPrivate: allowPrivate,
 	}
 }
 
@@ -100,7 +104,7 @@ type CreateWebhookRequest struct {
 // DNS rebinding remains a residual risk even with pre-validation; for
 // production hardening, enforce the same check at delivery time in
 // deliverWebhook or use a dedicated egress proxy.
-func validateURL(ctx context.Context, rawURL string) error {
+func validateURL(ctx context.Context, rawURL string, allowPrivate bool) error {
 	parsedURL, err := url.Parse(rawURL)
 	if err != nil {
 		return err
@@ -118,10 +122,17 @@ func validateURL(ctx context.Context, rawURL string) error {
 
 	// Block SSRF targets: reject well-known reserved hostnames directly, then
 	// resolve the hostname and reject private/loopback/link-local ranges.
+	// Reserved-host rejection (localhost, cloud metadata) applies even when
+	// allowPrivate is true — the flag covers numeric loopback/RFC1918 ranges,
+	// not these specific names.
 	hostname := parsedURL.Hostname()
 	lower := strings.ToLower(hostname)
 	if lower == "localhost" || lower == "metadata.google.internal" {
 		return fmt.Errorf("URL targets a reserved host: %s", hostname)
+	}
+
+	if allowPrivate {
+		return nil
 	}
 
 	addrs, err := net.DefaultResolver.LookupHost(ctx, hostname)
@@ -223,7 +234,7 @@ func (h *Handler) CreateWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Validate URL format and prevent SSRF
-	if err := validateURL(ctx, req.URL); err != nil {
+	if err := validateURL(ctx, req.URL, h.allowPrivate); err != nil {
 		errorResponse(w, "Invalid URL: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -424,7 +435,7 @@ func (h *Handler) UpdateWebhook(w http.ResponseWriter, r *http.Request, webhookI
 
 	// Validate URL if provided
 	if req.URL != nil {
-		if err := validateURL(ctx, *req.URL); err != nil {
+		if err := validateURL(ctx, *req.URL, h.allowPrivate); err != nil {
 			errorResponse(w, "Invalid URL: "+err.Error(), http.StatusBadRequest)
 			return
 		}

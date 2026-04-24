@@ -65,7 +65,7 @@ func TestErrMessageNotFound_Wrapping(t *testing.T) {
 // strings.Contains fragility replacement.
 func TestHandler_GetWebhook_ReturnsNotFound(t *testing.T) {
 	repo := newInMemoryWebhookStore(t)
-	h := NewHandler(nil, repo, "test-key")
+	h := NewHandler(nil, repo, "test-key", false)
 
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/api/webhooks/does-not-exist", nil)
 	rr := httptest.NewRecorder()

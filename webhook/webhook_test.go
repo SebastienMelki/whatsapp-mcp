@@ -378,7 +378,7 @@ func TestWebhookManager_Emit_ReturnsMarshalError(t *testing.T) {
 // Guards threat T-04-04-03 (Information Disclosure: GET leaks Secret).
 func TestCreateWebhook_ReturnsSecretOnce(t *testing.T) {
 	repo := newInMemoryWebhookStore(t)
-	h := NewHandler(nil, repo, "test-api-key")
+	h := NewHandler(nil, repo, "test-api-key", false)
 
 	// Create with no client-supplied secret.
 	//nolint:gosec // G117: CreateWebhookRequest.Secret is intentionally omitted here;
@@ -422,7 +422,7 @@ func TestCreateWebhook_ReturnsSecretOnce(t *testing.T) {
 func TestUpdateWebhook_RejectsSilentClear(t *testing.T) {
 	ctx := context.Background()
 	repo := newInMemoryWebhookStore(t)
-	h := NewHandler(nil, repo, "test-api-key")
+	h := NewHandler(nil, repo, "test-api-key", false)
 
 	require.NoError(t, repo.CreateWebhook(ctx, webhooks.Registration{
 		ID:         "wh-silent-clear",
@@ -450,7 +450,7 @@ func TestUpdateWebhook_RejectsSilentClear(t *testing.T) {
 func TestUpdateWebhook_RotateSecret(t *testing.T) {
 	ctx := context.Background()
 	repo := newInMemoryWebhookStore(t)
-	h := NewHandler(nil, repo, "test-api-key")
+	h := NewHandler(nil, repo, "test-api-key", false)
 
 	require.NoError(t, repo.CreateWebhook(ctx, webhooks.Registration{
 		ID:         "wh-rotate",

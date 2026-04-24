@@ -69,7 +69,7 @@ func TestHandler_Create_EventTypes(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := newInMemoryWebhookStore(t)
-			h := NewHandler(nil, repo, "test-api-key")
+			h := NewHandler(nil, repo, "test-api-key", false)
 
 			body := mustJSON(t, CreateWebhookRequest{
 				URL:        "https://example.com/hook",
@@ -96,7 +96,7 @@ func TestHandler_Create_EventTypes(t *testing.T) {
 // knownEventTypes() refactor accidentally breaks the default path.
 func TestHandler_Create_EventTypes_EmptySliceUsesDefault(t *testing.T) {
 	repo := newInMemoryWebhookStore(t)
-	h := NewHandler(nil, repo, "test-api-key")
+	h := NewHandler(nil, repo, "test-api-key", false)
 
 	body := mustJSON(t, CreateWebhookRequest{
 		URL:        "https://example.com/hook",
