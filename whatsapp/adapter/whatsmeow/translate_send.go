@@ -37,6 +37,13 @@ func makeContextInfo(replyTo *whatsapp.MessageRef, ephemeral time.Duration) *waE
 		ci.QuotedMessage = &waE2E.Message{Conversation: proto.String("")}
 	}
 	if ephemeral > 0 {
+		// WhatsApp's supported ephemeral durations (24h, 7d, 90d) are all
+		// well under math.MaxUint32 seconds (~136 years), so the float64 ->
+		// uint32 conversion of ephemeral.Seconds() does not overflow in
+		// practice. If a future WhatsApp change introduces longer ephemeral
+		// windows this truncation would silently wrap — callers construct
+		// Ephemeral from the documented set, so no explicit guard is added
+		// here for 06.1.
 		ci.Expiration = proto.Uint32(uint32(ephemeral.Seconds()))
 	}
 	return ci
