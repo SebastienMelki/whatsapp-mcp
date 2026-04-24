@@ -79,6 +79,10 @@ const testWebhookSecret = "wamcp-integ-test-secret"
 // MCPTestClient is a placeholder for the plan 06-06 MCP-over-stdio client.
 // Declared here (not yet implemented) so the TestRig shape is stable across
 // waves — Wave 3 tests that do not need MCP can leave rig.MCP nil.
+//
+// TODO(06-06): replace this empty struct with the real MCP-over-stdio test
+// client when plan 06-06 lands. Picked up by `godox` / similar linters so
+// the placeholder does not silently outlive its planning window.
 type MCPTestClient struct{}
 
 // TestRig bundles every component a Wave 3 category test needs. Instantiated
