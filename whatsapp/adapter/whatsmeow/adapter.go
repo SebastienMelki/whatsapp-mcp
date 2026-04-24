@@ -45,6 +45,14 @@ type Adapter struct {
 	// ID; SendPollVote reads it to resolve OptionIndices → option names
 	// for whatsmeow.BuildPollVote. Entries are never evicted (process
 	// lifetime); the integration suite writes a few hundred at most.
+	//
+	// TODO(post-6.1): entries are never evicted and this map grows
+	// monotonically in long-lived production processes that create polls
+	// regularly. Bound it with an LRU (cap ~1000) or attach a per-entry
+	// TTL + sweeper mirroring pendingMutationsSweepInterval in
+	// whatsapp/client.go, and fold the fallback into the persistent
+	// poll-lookup path mentioned in SendPollVote's doc comment so
+	// cross-restart vote casting also works.
 	pollCache sync.Map // map[string]*pollCacheEntry, keyed by poll message ID
 }
 
