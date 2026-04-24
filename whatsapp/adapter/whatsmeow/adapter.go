@@ -336,7 +336,10 @@ func (a *Adapter) SendPollVote(ctx context.Context, target whatsapp.MessageRef, 
 	if !ok {
 		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s poll=%q: %w", target.Chat, target.ID, ErrPollNotInCache)
 	}
-	entry := raw.(*pollCacheEntry)
+	entry, ok := raw.(*pollCacheEntry)
+	if !ok {
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s poll=%q: pollCache entry has unexpected type %T", target.Chat, target.ID, raw)
+	}
 	selected := make([]string, 0, len(vote.OptionIndices))
 	for _, idx := range vote.OptionIndices {
 		if idx < 0 || idx >= len(entry.options) {
