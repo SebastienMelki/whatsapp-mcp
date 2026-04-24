@@ -5,6 +5,7 @@ package whatsmeowadapter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -19,6 +20,14 @@ import (
 
 	"whatsapp-mcp/whatsapp"
 )
+
+// ErrPollNotInCache is returned by SendPollVote when the target poll-creation
+// message is not memoised in the adapter's in-process pollCache. The most
+// common cause is a process restart between SendPollCreate and SendPollVote;
+// a typo'd poll ID produces the same sentinel. Callers surfacing this error
+// to operators should mention the same-session limitation until a persistent
+// poll lookup lands (see pollCache doc).
+var ErrPollNotInCache = errors.New("poll not in adapter cache (must be created in same process)")
 
 // Config configures the whatsmeow-backed adapter.
 type Config struct {
@@ -325,7 +334,7 @@ func (a *Adapter) SendPollVote(ctx context.Context, target whatsapp.MessageRef, 
 	}
 	raw, ok := a.pollCache.Load(target.ID)
 	if !ok {
-		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s: poll %q not in adapter cache (must be created in same process)", target.Chat, target.ID)
+		return whatsapp.SendResult{}, fmt.Errorf("adapter.SendPollVote chat=%s poll=%q: %w", target.Chat, target.ID, ErrPollNotInCache)
 	}
 	entry := raw.(*pollCacheEntry)
 	selected := make([]string, 0, len(vote.OptionIndices))
