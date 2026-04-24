@@ -276,6 +276,14 @@ func (a *Adapter) Revoke(ctx context.Context, target whatsapp.MessageRef) (whats
 	}
 	var sender types.JID // EmptyJID for own messages
 	if !target.FromMe {
+		// Admin-revoke of an inbound group message requires resolving the
+		// original sender's participant JID, which is deferred to T-06.1-08.
+		// Using sender = chat (the group JID) produces a malformed revoke
+		// that the server rejects or silently drops, so fail loudly here
+		// instead of emitting a best-effort payload.
+		if chat.Server == types.GroupServer {
+			return whatsapp.SendResult{}, fmt.Errorf("adapter.Revoke chat=%s: revoking inbound group messages requires participant resolution (T-06.1-08); not yet supported", target.Chat)
+		}
 		sender = chat
 	}
 	revokeMsg := a.wa.BuildRevoke(chat, sender, target.ID)
