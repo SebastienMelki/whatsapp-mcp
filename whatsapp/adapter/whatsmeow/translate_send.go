@@ -176,6 +176,9 @@ func buildPollCreate(msg whatsapp.PollCreate) (*waE2E.Message, error) {
 	if selectable < 1 {
 		selectable = 1
 	}
+	if selectable > len(msg.Options) {
+		selectable = len(msg.Options)
+	}
 	opts := make([]*waE2E.PollCreationMessage_Option, len(msg.Options))
 	for i, o := range msg.Options {
 		opts[i] = &waE2E.PollCreationMessage_Option{OptionName: proto.String(o)}
