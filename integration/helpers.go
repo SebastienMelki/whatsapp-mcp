@@ -561,17 +561,6 @@ func (r *TestRig) guardSend() error {
 	return nil
 }
 
-// matchesMessageID reports whether the envelope carries a message.* event
-// whose data.message_id equals target. Best-effort decode — malformed
-// envelopes return false without panicking.
-func matchesMessageID(d WebhookDelivery, target string) bool {
-	data, ok := decodeMessageEvent(d)
-	if !ok {
-		return false
-	}
-	return data.MessageID == target
-}
-
 // decodeMessageEvent unpacks a WebhookDelivery into a MessageEventData,
 // reporting false when the envelope is not a message.* event or the body
 // doesn't parse. Isolates every json.Unmarshal of the delivery envelope so
