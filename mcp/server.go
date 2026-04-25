@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"log"
+	"sort"
 	"time"
 
 	"whatsapp-mcp/storage/messaging"
 	"whatsapp-mcp/whatsapp"
 
+	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
@@ -72,5 +74,47 @@ func (m *MCPServer) RegisteredToolNames() []string {
 	for name := range toolMap {
 		names = append(names, name)
 	}
+	sort.Strings(names)
 	return names
+}
+
+// RegisteredToolSchemas returns the full mcp.Tool descriptors (name,
+// description, InputSchema) for every tool registered on the server, sorted
+// alphabetically by tool name. Used by cmd/docs/ (DOCS-03) to produce the
+// per-tool MDX sections from the same registry the server actually dispatches.
+func (m *MCPServer) RegisteredToolSchemas() []mcp.Tool {
+	toolMap := m.server.ListTools()
+	names := make([]string, 0, len(toolMap))
+	for name := range toolMap {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	schemas := make([]mcp.Tool, 0, len(names))
+	for _, name := range names {
+		schemas = append(schemas, toolMap[name].Tool)
+	}
+	return schemas
+}
+
+// NewForDocs returns an MCPServer whose tools/prompts/resources are
+// registered but whose WhatsApp client and repository are nil. Exclusively
+// used by cmd/docs/ to walk the tool registry for DOCS-03 generation;
+// handlers must never be invoked on a server constructed via NewForDocs().
+func NewForDocs() *MCPServer {
+	s := server.NewMCPServer(
+		"WhatsApp MCP",
+		"1.0.0",
+		server.WithToolCapabilities(true),
+		server.WithPromptCapabilities(true),
+		server.WithResourceCapabilities(true, true),
+	)
+	m := &MCPServer{
+		server:   s,
+		log:      log.Default(),
+		timezone: time.UTC,
+	}
+	m.registerTools()
+	m.registerPrompts()
+	m.registerResources()
+	return m
 }
