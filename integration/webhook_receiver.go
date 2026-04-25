@@ -115,6 +115,28 @@ func (wr *WebhookReceiver) WaitFor(pred func(WebhookDelivery) bool, timeout time
 	return WebhookDelivery{}, false
 }
 
+// WaitForAfter polls recorded deliveries at 50ms resolution, but only
+// considers deliveries at index >= startIdx. This prevents a test that runs
+// multiple subtests sequentially from matching an earlier subtest's delivery.
+// Returns the matching delivery and true on success, or zero-value and false
+// on timeout.
+func (wr *WebhookReceiver) WaitForAfter(startIdx int, pred func(WebhookDelivery) bool, timeout time.Duration) (WebhookDelivery, bool) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		wr.mu.Lock()
+		for i := startIdx; i < len(wr.deliveries); i++ {
+			if pred(wr.deliveries[i]) {
+				d := wr.deliveries[i]
+				wr.mu.Unlock()
+				return d, true
+			}
+		}
+		wr.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+	return WebhookDelivery{}, false
+}
+
 // All returns a copy of the currently-recorded deliveries. Safe to call
 // concurrently with handle; the returned slice is decoupled from the
 // receiver's internal state.
