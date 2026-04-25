@@ -1,0 +1,180 @@
+---
+title: "Webhook Signing"
+description: "Verify HMAC-SHA-256 signed webhook deliveries via the X-WA-Signature header."
+---
+
+Every webhook delivery is signed with HMAC-SHA-256 using the per-webhook
+secret. Consumers verify via the `X-WA-Signature` header before trusting
+the body.
+
+## Header format
+
+```
+X-WA-Signature: t=<unix_seconds>,v1=<hex_digest>
+```
+
+Where:
+
+```
+v1 = hex(HMAC_SHA256(secret, "<t>." + raw_body_bytes))
+```
+
+Reject signatures older than 5 minutes (or in the future by more than
+5 minutes) to mitigate replay attacks.
+
+## Secret lifecycle
+
+- `POST /api/webhooks` returns the signing secret exactly **once** in the
+  `secret` field of the response body. Store it somewhere durable —
+  subsequent `GET /api/webhooks/:id` responses do not include the secret.
+- Rotate via `PUT /api/webhooks/:id` with body `{"rotate_secret": true}`.
+  The response includes the new secret exactly once.
+- `PUT /api/webhooks/:id` with body `{"secret": ""}` is rejected with
+  HTTP 400 to prevent silent disablement of HMAC signing. Use
+  `rotate_secret: true` instead.
+
+<Warning>
+  Secrets are returned exactly once on creation or rotation. There is no
+  retrieval endpoint. If you lose a secret, rotate it.
+</Warning>
+
+## Verification examples
+
+<CodeGroup>
+
+```go Go
+package verify
+
+import (
+    "crypto/hmac"
+    "crypto/sha256"
+    "encoding/hex"
+    "errors"
+    "fmt"
+    "strconv"
+    "strings"
+    "time"
+)
+
+func Verify(header, secret string, body []byte, maxAge time.Duration) error {
+    var ts int64
+    var v1 string
+    for _, part := range strings.Split(header, ",") {
+        kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+        if len(kv) != 2 {
+            continue
+        }
+        switch strings.TrimSpace(kv[0]) {
+        case "t":
+            n, err := strconv.ParseInt(strings.TrimSpace(kv[1]), 10, 64)
+            if err != nil {
+                return fmt.Errorf("parse t: %w", err)
+            }
+            ts = n
+        case "v1":
+            v1 = strings.TrimSpace(kv[1])
+        }
+    }
+    if ts == 0 || v1 == "" {
+        return errors.New("missing t or v1")
+    }
+    skew := time.Since(time.Unix(ts, 0))
+    if skew > maxAge || -skew > maxAge {
+        return errors.New("stale or future timestamp")
+    }
+    mac := hmac.New(sha256.New, []byte(secret))
+    fmt.Fprintf(mac, "%d.", ts)
+    mac.Write(body)
+    expected := hex.EncodeToString(mac.Sum(nil))
+    if !hmac.Equal([]byte(expected), []byte(v1)) {
+        return errors.New("signature mismatch")
+    }
+    return nil
+}
+```
+
+```js Node.js
+const crypto = require('crypto');
+
+function verify(header, secret, body, maxAgeSec = 300) {
+  const parts = Object.fromEntries(
+    header.split(',').map(p => p.trim().split('=').map(s => s.trim()))
+  );
+  const t = Number(parts.t);
+  const v1 = parts.v1;
+  if (!t || !v1) throw new Error('missing t or v1');
+  const now = Math.floor(Date.now() / 1000);
+  if (Math.abs(now - t) > maxAgeSec) {
+    throw new Error('stale or future timestamp');
+  }
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(`${t}.`)
+    .update(body)
+    .digest('hex');
+  if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(v1))) {
+    throw new Error('signature mismatch');
+  }
+}
+
+module.exports = { verify };
+```
+
+```python Python
+import hmac
+import hashlib
+import time
+
+
+def verify(header: str, secret: str, body: bytes, max_age: int = 300) -> None:
+    parts = dict(
+        p.strip().split('=', 1) for p in header.split(',') if '=' in p
+    )
+    t = int(parts['t'])
+    v1 = parts['v1']
+    if abs(int(time.time()) - t) > max_age:
+        raise ValueError('stale or future timestamp')
+    mac = hmac.new(
+        secret.encode(),
+        f'{t}.'.encode() + body,
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(mac, v1):
+        raise ValueError('signature mismatch')
+```
+
+</CodeGroup>
+
+## Common mistakes
+
+- **Timestamp drift.** If your server clock skews more than 5 minutes from
+  the sender, valid deliveries get rejected. Run NTP.
+- **Wrong secret.** A rotated secret invalidates the prior one immediately
+  on the sender side. After rotating, deploy the new secret to every
+  consumer before the next event fires (or accept a short window of
+  signature mismatches).
+- **Header parsing — whitespace.** The header may contain whitespace
+  around `=` and `,` separators after proxies rewrite it. Trim each
+  component before parsing (the examples above already do this).
+- **Body normalization.** Verify against the **raw** request body bytes,
+  not a re-serialized JSON object — re-encoding changes whitespace and
+  key order, breaking the HMAC.
+- **Constant-time comparison.** Always use `hmac.Equal` /
+  `crypto.timingSafeEqual` / `hmac.compare_digest`. Plain `==` leaks
+  timing information.
+
+## Rotating a secret
+
+```bash
+curl -X PUT https://your-host/api/webhooks/$ID \
+  -H 'Content-Type: application/json' \
+  -d '{"rotate_secret": true}'
+```
+
+The response body contains the new secret exactly once. Subsequent
+`GET /api/webhooks/$ID` calls never return the secret.
+
+## See also
+
+- [Webhook reference](/webhooks-reference) — full event catalog you'll be receiving
+- [Integration Suite](/integration-suite) — exercise webhook delivery end-to-end against your test number
