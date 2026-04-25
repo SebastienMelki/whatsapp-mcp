@@ -579,6 +579,33 @@ func decodeMessageEvent(d WebhookDelivery) (webhook.MessageEventData, bool) {
 	return envelope.Data, true
 }
 
+// WaitForConnected blocks up to timeout for the adapter to report logged-in.
+// Never uses a fixed sleep for readiness — polls IsLoggedIn every 200ms.
+// Use this after rig.Client.Connect() to wait for the handshake to complete
+// before asserting connection state or sending messages.
+func (r *TestRig) WaitForConnected(t *testing.T, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if r.Client.IsLoggedIn() {
+			return
+		}
+		time.Sleep(200 * time.Millisecond) // poll interval, not a state-waiting sleep
+	}
+	t.Fatalf("client did not report connected within %s", timeout)
+}
+
+// matchesMessageID reports whether the envelope carries a message.* event
+// whose MessageID field equals target. Used to confirm a sent message was
+// echoed back as a webhook delivery before disconnecting.
+func matchesMessageID(d WebhookDelivery, target string) bool {
+	data, matched := decodeMessageEvent(d)
+	if !matched {
+		return false
+	}
+	return data.MessageID == target
+}
+
 // waitForLoggedIn polls adapter.IsLoggedIn() until true or the deadline
 // elapses. The whatsmeow Connect() call returns before the handshake
 // completes, so the rig's first SendText would otherwise race against device

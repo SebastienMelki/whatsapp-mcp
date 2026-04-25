@@ -115,6 +115,28 @@ func (wr *WebhookReceiver) WaitFor(pred func(WebhookDelivery) bool, timeout time
 	return WebhookDelivery{}, false
 }
 
+// WaitForAfter is identical to WaitFor but only inspects deliveries whose
+// index is >= startIdx in the recorded slice. Use this to scope a scan to
+// deliveries that arrived after a specific event (e.g. after a reconnect)
+// without resetting the receiver's state. Returns the matching delivery and
+// true on success, or a zero-value delivery and false on timeout.
+func (wr *WebhookReceiver) WaitForAfter(startIdx int, pred func(WebhookDelivery) bool, timeout time.Duration) (WebhookDelivery, bool) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		wr.mu.Lock()
+		for i := startIdx; i < len(wr.deliveries); i++ {
+			if pred(wr.deliveries[i]) {
+				d := wr.deliveries[i]
+				wr.mu.Unlock()
+				return d, true
+			}
+		}
+		wr.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+	}
+	return WebhookDelivery{}, false
+}
+
 // All returns a copy of the currently-recorded deliveries. Safe to call
 // concurrently with handle; the returned slice is decoupled from the
 // receiver's internal state.
