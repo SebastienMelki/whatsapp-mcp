@@ -7,7 +7,7 @@
 //	          + integration/testdata/mcp/ goldens (DOCS-03)
 //	webhooks  Generate docs/webhooks-reference.mdx from webhook/events.go
 //	          + webhook/payloads_*.go + integration/testdata/webhooks/ goldens
-//	          (DOCS-04; implemented in plan 06-09)
+//	          (DOCS-04)
 //	all       Run every subcommand
 //
 // Examples:
@@ -17,7 +17,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 )
@@ -66,12 +65,3 @@ Examples:
   go run ./cmd/docs all`)
 }
 
-// generateWebhookReference is a stub that plan 06-09 replaces with the real
-// webhook-reference generator. Wave 4 plan 06-08 only ships the MCP reference;
-// plan 06-09 implements DOCS-04 by overwriting this function in a new file
-// (cmd/docs/webhooks.go) and removing the stub below.
-//
-// TODO(06-09): replace stub with real webhook-reference generator.
-func generateWebhookReference(out, pkgPath, goldenDir string) error {
-	return errors.New("generateWebhookReference not implemented; plan 06-09 adds it")
-}
