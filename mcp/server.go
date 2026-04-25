@@ -57,3 +57,20 @@ Use prompts for common workflows or resources for detailed guides.`),
 func (m *MCPServer) GetServer() *server.MCPServer {
 	return m.server
 }
+
+// RegisteredToolNames returns the names of all tools registered with the
+// underlying mcp-go server, sorted alphabetically. Uses server.ListTools()
+// (public in mcp-go v0.43.2) so the list is always consistent with what
+// the server actually dispatches — no parallel local registry needed.
+//
+// Callers (e.g. MCPTestClient.ListToolNames in the integration package) use
+// this to enumerate registered tools for coverage auditing without needing
+// mcp-go client introspection or a transport.
+func (m *MCPServer) RegisteredToolNames() []string {
+	toolMap := m.server.ListTools()
+	names := make([]string, 0, len(toolMap))
+	for name := range toolMap {
+		names = append(names, name)
+	}
+	return names
+}

@@ -17,6 +17,7 @@ import (
 
 	"whatsapp-mcp/config"
 	"whatsapp-mcp/integration/harness"
+	mcpserver "whatsapp-mcp/mcp"
 	"whatsapp-mcp/storage"
 	"whatsapp-mcp/storage/messaging"
 	"whatsapp-mcp/storage/webhooks"
@@ -76,14 +77,10 @@ const (
 // verification path exercised end-to-end — it is not a trust boundary.
 const testWebhookSecret = "wamcp-integ-test-secret"
 
-// MCPTestClient is a placeholder for the plan 06-06 MCP-over-stdio client.
-// Declared here (not yet implemented) so the TestRig shape is stable across
-// waves — Wave 3 tests that do not need MCP can leave rig.MCP nil.
-//
-// TODO(06-06): replace this empty struct with the real MCP-over-stdio test
-// client when plan 06-06 lands. Picked up by `godox` / similar linters so
-// the placeholder does not silently outlive its planning window.
-type MCPTestClient struct{}
+// MCPTestClient is defined in mcp_client.go (plan 06-06). Declared in that
+// file rather than here so the real implementation (Call, ListToolNames) lives
+// alongside its constructor NewMCPTestClient. The TestRig field MCP below
+// references the type; integration tests that do not need MCP leave it nil.
 
 // TestRig bundles every component a Wave 3 category test needs. Instantiated
 // by RequireWhatsApp; torn down via t.Cleanup.
@@ -324,6 +321,12 @@ func (r *TestRig) Start() error {
 	if err := waitForLoggedIn(adapter, 30*time.Second); err != nil {
 		return fmt.Errorf("rig.Start: %w", err)
 	}
+
+	// MCP in-process client — wired last so all upstream dependencies
+	// (waClient, msgRepo) are confirmed live before the server is built.
+	// Mirrors the construction in main.go: NewMCPServer(waClient, msgRepo, timezone).
+	mcpSrv := mcpserver.NewMCPServer(waClient, r.msgRepo, time.UTC)
+	r.MCP = NewMCPTestClient(mcpSrv)
 
 	return nil
 }
