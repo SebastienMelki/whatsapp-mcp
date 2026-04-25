@@ -61,6 +61,12 @@ type Client struct {
 	// -race and avoids writes against a closed DB in tests).
 	sweepWG sync.WaitGroup
 
+	// sweepOnce guards startPendingMutationsSweep against repeat Connect()
+	// calls — without it, every Connect spawns a fresh sweep goroutine and
+	// leaks one per call. With it, the sweep is started exactly once for
+	// the client's lifetime.
+	sweepOnce sync.Once
+
 	// Connection-lifecycle state surfaced to MCP callers (EVENT-04, EVENT-10).
 	// Maintained by handleConnection; read via ConnectionState(). connMu guards
 	// both lastConnectionState and lastConnectionTempBan.
@@ -235,7 +241,7 @@ func (c *Client) IsLoggedIn() bool { return c.wa.IsLoggedIn() }
 // stale rows are reaped even on short-lived connect failures, provided
 // the caller eventually calls Disconnect.
 func (c *Client) Connect() error {
-	c.startPendingMutationsSweep()
+	c.sweepOnce.Do(c.startPendingMutationsSweep)
 	return c.wa.Connect()
 }
 
