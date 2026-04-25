@@ -1,0 +1,175 @@
+---
+title: "Integration Suite"
+description: "Verify whatsapp-mcp end-to-end against your own WhatsApp test number."
+---
+
+<Warning>
+  The integration suite makes real calls to WhatsApp. Use a dedicated test
+  number — WhatsApp bans heavy-send accounts. The suite enforces four ban
+  defenses (send cap, circuit breaker, run lock, quiet periods + jitter); do
+  not disable them. CI never runs these tests; they are manual-only.
+</Warning>
+
+## What it covers
+
+The `integration/` module exercises the full binary stack
+(whatsmeow adapter → SQLite → webhook manager → MCP server) against a
+logged-in WhatsApp account you control.
+
+- **Round-trip behavior** — text, media, polls, reactions, edits, revokes,
+  buttons/list/template, contact + location, quoted/view-once/ephemeral,
+  status broadcasts.
+- **History sync** — initial import on first connection.
+- **Session restore** — reconnect after process restart without re-pairing.
+- **MCP tool surface** — every registered tool returns the expected payload
+  shape against live data.
+
+## Prerequisites
+
+- A logged-in session on the main binary (`./whatsapp-mcp` has scanned its
+  QR and persisted the whatsmeow session DB under `data/whatsapp_auth.db`).
+- A **second WhatsApp number** on a different device — its JID goes in
+  `WAMCP_INTEG_SECOND_JID`. The project does not ship a shared fixture
+  account; each developer brings their own pair.
+- Go 1.25.5+. The `integration/` module is wired via `go.work`, so
+  `go test -tags integration ./integration/...` from the repo root resolves
+  correctly.
+
+## One-time bootstrap
+
+After logging in the main binary, run the bootstrap CLI once. It seeds a
+message to the second JID and writes `integration/.fixtures.json`
+(gitignored).
+
+```bash
+export WAMCP_INTEG_SECOND_JID=5511888888888@s.whatsapp.net
+go run -tags integration ./integration/cmd/bootstrap seed
+```
+
+You will be prompted for:
+
+- A **test group JID** — create a WhatsApp group named `WAMCP Integration
+  Test Group` containing both the primary and second numbers; paste the
+  resulting group JID (looks like `12036...@g.us`).
+- A **test label ID** — create a label named `WAMCP_TEST` in WhatsApp and
+  paste its label ID.
+
+Bootstrap is idempotent. Re-running `seed` with valid fixtures is a no-op.
+Use `reset` to force a re-seed; `status` to print current fixtures.
+
+```bash
+go run -tags integration ./integration/cmd/bootstrap status
+go run -tags integration ./integration/cmd/bootstrap reset
+```
+
+## Environment variables
+
+<ParamField path="WAMCP_INTEG_SECOND_JID" type="string" required>
+  JID of the second WhatsApp account (recipient for send-and-observe tests).
+  When unset, `RequireWhatsApp(t)` skips the suite — the expected state on
+  unprivileged machines and in CI.
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_SEND_CAP" type="int" default="200">
+  Hard ceiling on total sends per `go test` invocation (D-03 defense #1).
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_QUIET_MIN_SEC" type="int" default="30">
+  Lower bound on the random quiet period between test clusters (D-03 #4).
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_QUIET_MAX_SEC" type="int" default="60">
+  Upper bound on the random quiet period.
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_FIXTURES_PATH" type="string" default="integration/.fixtures.json">
+  Override the fixtures file path.
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_ALLOW_RESTART" type="bool" default="false">
+  Escape hatch for the run-lock — see Troubleshooting.
+</ParamField>
+
+<ParamField path="WAMCP_INTEG_DATA_DIR" type="string" default="t.TempDir()">
+  Persistent session-DB dir shared between bootstrap and suite runs.
+</ParamField>
+
+## Running
+
+Full suite:
+
+```bash
+go test -tags integration ./integration/...
+```
+
+Single category (round-trip only):
+
+```bash
+go test -tags integration -run TestRoundTrip ./integration/...
+```
+
+Regenerate goldens after a legitimate payload-shape change (audit the diff
+before committing):
+
+```bash
+go test -tags integration -update ./integration/...
+```
+
+Harness unit tests (`SendBudget`, `CircuitBreaker`, `RunLock`, `Jitter`,
+`Normalize`) are tag-free and run under the default invocation:
+
+```bash
+go test ./integration/harness/...
+```
+
+## Ban defenses
+
+Four mandatory layers prevent the suite from harming your account:
+
+1. **Send budget.** Per-process atomic counter capped at
+   `WAMCP_INTEG_SEND_CAP` (default 200). `rig.SendText` errors out and
+   aborts the test once the cap is hit.
+2. **Circuit breaker.** The webhook receiver trips on
+   `connection.temp_banned`, `connection.logged_out`, or
+   `connection.connect_failure`. Once tripped, further sends fail fast.
+3. **Run-lock.** A filesystem marker at `integration/.runlock` prevents
+   back-to-back runs from restart loops. A stale marker blocks the next
+   run until cleared (override with `WAMCP_INTEG_ALLOW_RESTART=true`).
+4. **Quiet period + jitter.** Between test clusters the suite sleeps
+   `WAMCP_INTEG_QUIET_MIN_SEC`..`WAMCP_INTEG_QUIET_MAX_SEC`; every send
+   adds `500ms + up to 250ms` of jitter (`IntraSendDelay`).
+
+See `integration/harness/` for the implementations.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `stale run-lock at integration/.runlock` | Previous run interrupted | Delete the file or set `WAMCP_INTEG_ALLOW_RESTART=true` for one run after confirming no work was lost |
+| `fixtures not found at integration/.fixtures.json` | Bootstrap not run | Run `go run -tags integration ./integration/cmd/bootstrap seed` |
+| `circuit breaker tripped (ban/block/auth-fail)` | WhatsApp signaled a ban-adjacent event | Stop running the suite; let the account cool for hours; inspect `data/whatsapp.log`; escalate to human review |
+| `send budget exceeded: cap=200 used=201` | A test looped | Lower the loop count in the offending test; only bump `WAMCP_INTEG_SEND_CAP` after confirming no abuse |
+| `not logged in; scan QR via main binary first` | Session DB missing | Run `./whatsapp-mcp` and scan the QR, then re-run bootstrap |
+
+## Regenerating goldens
+
+Goldens live under `integration/testdata/<category>/<scenario>.json`. When
+a webhook payload legitimately grows a new field (additive, documented in
+`webhook/payloads_*.go`), re-run with `-update`, inspect the diff, and
+commit the updated goldens alongside the payload change.
+
+```bash
+go test -tags integration -update ./integration/...
+git diff integration/testdata/
+```
+
+Never commit a golden that contains your phone number or a raw JID —
+`harness.Normalize` redacts them pre-save, but audit the diff to confirm
+the five redaction classes (`<TS>`, `<MSG_ID>`, `<JID>`, `<NONCE>`,
+`<SIG>`) did their job.
+
+## See also
+
+- [Contributing](/contributing) — PR workflow and commit conventions
+- [Webhook signing](/webhook-signing) — verifying HMAC signatures consumers receive
+- [Webhook reference](/webhooks-reference) — full event catalog
