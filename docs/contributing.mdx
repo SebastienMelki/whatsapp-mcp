@@ -1,0 +1,179 @@
+---
+title: "Contributing"
+description: "Local development, tests, lint, and PR workflow for whatsapp-mcp."
+---
+
+Thanks for considering a contribution. This page covers the dev loop, the
+project's invariants, and how to land a clean PR.
+
+## Local dev setup
+
+```bash
+git clone https://github.com/SebastienMelki/whatsapp-mcp
+cd whatsapp-mcp
+make build
+./whatsapp-mcp     # scan QR on first run to link your test number
+```
+
+You will need:
+
+- **Go 1.25.5+**
+- A WhatsApp account dedicated to development (do not use your personal
+  number — see [Integration Suite](/integration-suite) for why).
+
+The first run prints a QR code; scan it from
+`Settings → Linked Devices → Link a Device` in the WhatsApp mobile app. The
+session is persisted under `data/whatsapp_auth.db`; subsequent runs reuse
+it.
+
+## Test workflow
+
+Three concentric loops:
+
+```bash
+make test                                   # unit tests, race detector on
+go test -race ./...                          # same, more verbose
+go test -tags integration ./integration/...  # full real-WhatsApp suite (manual)
+```
+
+`make test` runs `go test -race -count=1 ./...`. The `-race` flag is
+**non-negotiable**: race-detector failures gate CI. `-count=1` disables the
+test cache so flakiness surfaces immediately.
+
+For tests scoped to a single package or function:
+
+```bash
+go test -race -count=1 -run TestContains ./webhook/...
+go test -race -v ./storage/messaging/...
+```
+
+The integration suite is opt-in (build tag `integration`) and requires a
+logged-in second WhatsApp number. See [Integration Suite](/integration-suite)
+for setup, env vars, and ban-defense semantics.
+
+## Lint workflow
+
+```bash
+make lint        # gates new code only (golangci-lint --new-from-rev=origin/main)
+make lint-full   # full repo (maintainer inspection)
+```
+
+CI uses `make lint` so the gate is incremental — only diffs vs `origin/main`
+fail the build. Brownfield lint debt is reported but non-blocking; do not
+mass-fix unrelated lint warnings in a feature PR (see
+[one concern per PR](#pr-workflow)).
+
+Format and vet:
+
+```bash
+make fmt
+make vet
+make tidy
+```
+
+## PR workflow
+
+1. Branch off `main`: `git checkout -b feat/my-thing`
+2. Make focused changes — **one concern per PR** (a lint config change does
+   not also rewrite logic; a bug fix does not also refactor adjacent code)
+3. Run `make test` and `make lint` locally
+4. Commit with conventional-commit messages: `type(scope): subject`
+   (e.g. `fix(webhook): clamp retry delay`, `feat(mcp): add list_groups tool`)
+5. Push and open a PR
+6. Address review comments by adding new commits (avoid force-pushing during
+   review; squash on merge if needed)
+
+### Commit conventions
+
+The repo uses conventional commits in the form `type(scope): subject`,
+where `scope` is typically a phase-plan tag (`06-04`) for milestone work or
+a package name (`webhook`, `storage`) for ongoing changes. Common types:
+`feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `perf`.
+
+Skim recent history with `git log --oneline -20` before opening a PR to
+match the surrounding style.
+
+## Project invariants
+
+These rules are load-bearing — a PR that violates them will be asked to
+reshape.
+
+### WhatsApp library isolation
+
+`go.mau.fi/whatsmeow` is imported **only** by
+`whatsapp/adapter/whatsmeow/`. Every other package depends on the
+domain-shaped `WhatsAppClient` interface in `whatsapp/`. The grep gate:
+
+```bash
+grep -rn 'go.mau.fi/whatsmeow' --include='*.go' | grep -v whatsapp/adapter/whatsmeow
+# Must return zero hits.
+```
+
+Tests mock the domain interface (`MockWhatsAppClient`), never whatsmeow
+directly.
+
+### Storage boundary
+
+Upper layers depend on per-domain repository interfaces
+(`messaging.Repository`, `webhooks.Repository`), not on `*sql.DB` or
+sqlc-generated types. Dynamic runtime-filtered queries are an explicit,
+documented exception kept as hand-written `database/sql` behind the
+interface in `storage/messaging/dynamic.go`.
+
+### Webhook event prefix semantics
+
+`webhook.EventType` is a typed string in `category.action` form. Filter
+semantics are **prefix-match** — a consumer registered with `"message"`
+receives all `message.*` events. Adding a new event type without
+preserving prefix semantics is a backward-compatibility break.
+
+## Testing conventions
+
+See [Testing](/testing) for the full contract. The short version:
+
+- `testify` for assertions (`assert.*` for soft, `require.*` for
+  preconditions)
+- Plain `TestXxx(t *testing.T)` + table-driven subtests — **no testify
+  suites**, no BDD frameworks
+- Storage tests use real in-memory SQLite (`":memory:"`) with migrations
+  applied at setup — never a mocked DB
+- Mocks are handwritten (no `mockery` / `gomock`); name them `stubXxx` or
+  `fakeXxx`
+
+## Adding a new MCP tool
+
+1. Define the tool in `mcp/tools.go` (handler + JSON schema)
+2. Wire it into the registration list in the same file
+3. Add a unit test in `mcp/tools_test.go` against `MockWhatsAppClient`
+4. Add an integration golden under `integration/testdata/mcp/<tool>.json`
+   and run `go test -tags integration -update ./integration/...` once
+   against your test number to seed it
+5. The reference page in [MCP reference](/mcp-reference) regenerates from
+   `mcp/tools.go` via `make docs-mcp` — no manual doc edits needed
+
+## Adding a new webhook event type
+
+1. Add the constant in `webhook/events.go` preserving `category.action`
+   form (so prefix filters continue to work)
+2. Add the payload struct in `webhook/payloads_<category>.go`
+3. Wire emission from the relevant `whatsapp/handlers/*.go`
+4. Add a round-trip test in `integration/roundtrip_*_test.go` with a
+   golden under `integration/testdata/webhook/`
+5. Run `make docs-webhooks` to regenerate
+   [Webhook reference](/webhooks-reference)
+
+## Reporting issues
+
+Open an issue on GitHub with:
+
+- A minimal reproduction
+- Output of `./whatsapp-mcp -version` (or commit SHA if running from source)
+- Relevant lines from `data/whatsapp.log`
+
+For security-sensitive reports (auth bypass, data leak, SSRF in webhook
+delivery), email the maintainer directly rather than filing a public issue.
+
+## License
+
+By contributing, you agree your contributions are licensed under GPL v3,
+matching the rest of the repository.
