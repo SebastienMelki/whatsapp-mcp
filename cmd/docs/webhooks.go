@@ -372,7 +372,7 @@ func emitEventSection(buf *bytes.Buffer, ev eventConst, payloads map[string]payl
 		if ps, found := payloads[structName]; found {
 			fmt.Fprintf(buf, "### Payload (`%s`)\n\n", ps.Name)
 			if ps.Doc != "" {
-				buf.WriteString(ps.Doc)
+				buf.WriteString(escapeMDXBraces(ps.Doc))
 				buf.WriteString("\n\n")
 			}
 			if len(ps.Fields) > 0 {
@@ -416,6 +416,14 @@ func emitEventSection(buf *bytes.Buffer, ev eventConst, payloads map[string]payl
 	}
 }
 
+// escapeMDXBraces escapes `{` and `}` so MDX 3 does not parse them as JS
+// expressions. Godoc text commonly uses `{a, b}` for tuples.
+func escapeMDXBraces(s string) string {
+	s = strings.ReplaceAll(s, "{", "\\{")
+	s = strings.ReplaceAll(s, "}", "\\}")
+	return s
+}
+
 // singleLine collapses internal newlines to spaces so a multi-line godoc
 // still renders inside a single Markdown table cell.
 func singleLine(s string) string {
@@ -427,5 +435,9 @@ func singleLine(s string) string {
 	s = strings.ReplaceAll(s, "\n", " ")
 	// Escape pipe characters so they don't terminate a Markdown table cell.
 	s = strings.ReplaceAll(s, "|", "\\|")
+	// Escape braces so MDX 3 doesn't parse `{foo, bar}` as a JS expression
+	// (godoc comments commonly use `{a, b}` to denote tuples).
+	s = strings.ReplaceAll(s, "{", "\\{")
+	s = strings.ReplaceAll(s, "}", "\\}")
 	return s
 }
