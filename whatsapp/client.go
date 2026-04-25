@@ -319,7 +319,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count i
 
 	normalized := c.normalizeJID(ctx, parsed).String()
 
-	oldestMessage, err := c.msgRepo.GetOldestMessage(c.ctx, normalized)
+	oldestMessage, err := c.msgRepo.GetOldestMessage(ctx, normalized)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get oldest message: %w", err)
 	}
@@ -361,7 +361,7 @@ func (c *Client) RequestHistorySync(ctx context.Context, chatJID string, count i
 			return nil, fmt.Errorf("timeout waiting for history sync. Try using wait_for_sync=false for async mode")
 		}
 
-		messages, err := c.msgRepo.GetChatMessagesOlderThan(c.ctx, normalized, oldestTimestamp, count)
+		messages, err := c.msgRepo.GetChatMessagesOlderThan(ctx, normalized, oldestTimestamp, count)
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve newly loaded messages: %w", err)
 		}
