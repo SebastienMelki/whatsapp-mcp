@@ -2,7 +2,7 @@
 # Mirrors CI commands so `make <target>` locally == CI step.
 # GNU Make 3.81 compatible (macOS default) — no .ONESHELL:, no 4.x-only features.
 
-.PHONY: build test lint lint-full run fmt vet tidy migrate generate clean fresh help
+.PHONY: build test lint lint-full run fmt vet tidy migrate generate clean fresh help docs docs-mcp docs-webhooks
 
 BINARY := whatsapp-mcp
 GO ?= go
@@ -65,3 +65,12 @@ clean:
 
 fresh: clean build
 	./$(BINARY)
+
+# DOCS-03 / DOCS-04: generate Mintlify MDX reference docs from source of truth.
+docs-mcp:
+	$(GO) run ./cmd/docs mcp
+
+docs-webhooks:
+	$(GO) run ./cmd/docs webhooks
+
+docs: docs-mcp docs-webhooks
