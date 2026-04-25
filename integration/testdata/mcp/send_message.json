@@ -1,0 +1,5 @@
+{
+  "tool": "send_message",
+  "content": "Message sent successfully to <JID>",
+  "is_error": false
+}

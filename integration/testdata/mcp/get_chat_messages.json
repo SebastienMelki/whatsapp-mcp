@@ -1,0 +1,5 @@
+{
+  "tool": "get_chat_messages",
+  "content": "Retrieved 1 messages from chat <JID>:\n\n[00:00:00] ← <JID>: placeholder body\n",
+  "is_error": false
+}

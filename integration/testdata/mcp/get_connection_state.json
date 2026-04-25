@@ -1,0 +1,5 @@
+{
+  "tool": "get_connection_state",
+  "content": "{\"kind\":\"connected\"}",
+  "is_error": false
+}
