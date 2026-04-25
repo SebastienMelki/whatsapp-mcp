@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "receipt.played",
+  "timestamp": "<TS>",
+  "data": {
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "message_ids": ["<MSG_ID>"],
+    "timestamp": "<TS>",
+    "type": "played"
+  }
+}

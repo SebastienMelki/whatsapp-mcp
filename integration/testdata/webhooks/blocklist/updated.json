@@ -1,0 +1,15 @@
+{
+  "id": "<NONCE>",
+  "event_type": "blocklist.updated",
+  "timestamp": "<TS>",
+  "data": {
+    "timestamp": "<TS>",
+    "event_kind": "blocklist_updated",
+    "blocklist_changes": [
+      {
+        "jid": "<JID>",
+        "action": "block"
+      }
+    ]
+  }
+}

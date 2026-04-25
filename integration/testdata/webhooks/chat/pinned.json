@@ -1,0 +1,10 @@
+{
+  "id": "<NONCE>",
+  "event_type": "chat.pinned",
+  "timestamp": "<TS>",
+  "data": {
+    "chat_jid": "<JID>",
+    "timestamp": "<TS>",
+    "action": "pinned"
+  }
+}

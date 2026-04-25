@@ -1,0 +1,15 @@
+{
+  "id": "<NONCE>",
+  "event_type": "message.revoked",
+  "timestamp": "<TS>",
+  "data": {
+    "message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "text": "",
+    "timestamp": "<TS>",
+    "is_from_me": true,
+    "message_type": "revoked",
+    "is_group": false
+  }
+}

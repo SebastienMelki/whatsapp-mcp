@@ -1,0 +1,13 @@
+{
+  "id": "<NONCE>",
+  "event_type": "poll.created",
+  "timestamp": "<TS>",
+  "data": {
+    "message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "timestamp": "<TS>",
+    "question": "Golden poll?",
+    "options": ["Yes", "No"]
+  }
+}

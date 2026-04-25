@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "connection.temp_banned",
+  "timestamp": "<TS>",
+  "data": {
+    "self_jid": "<JID>",
+    "timestamp": "<TS>",
+    "kind": "temp_banned",
+    "ban_code": 401,
+    "ban_expires": "<TS>"
+  }
+}

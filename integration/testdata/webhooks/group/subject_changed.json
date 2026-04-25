@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "group.subject_changed",
+  "timestamp": "<TS>",
+  "data": {
+    "group_jid": "<JID>",
+    "actor_jid": "<JID>",
+    "timestamp": "<TS>",
+    "change_type": "subject",
+    "new_value": "golden-test-group"
+  }
+}

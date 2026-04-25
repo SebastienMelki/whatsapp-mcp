@@ -1,0 +1,11 @@
+{
+  "id": "<NONCE>",
+  "event_type": "account.identity_changed",
+  "timestamp": "<TS>",
+  "data": {
+    "jid": "<JID>",
+    "timestamp": "<TS>",
+    "event_kind": "identity_changed",
+    "implicit": false
+  }
+}
