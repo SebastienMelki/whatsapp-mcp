@@ -1,0 +1,146 @@
+---
+title: "Deployment — Binary"
+description: "Build and run whatsapp-mcp as a static binary, including a systemd unit suitable for production."
+---
+
+This runbook covers building a static binary and running it under systemd
+on a Linux server. If you'd rather containerize, see
+[Deployment — Docker](/deployment-docker).
+
+## Prerequisites
+
+- **Go** 1.25.5 (matches the version in `go.mod` and the Dockerfile).
+- `git` and `make`.
+- No CGO is needed — the project uses `modernc.org/sqlite`, a pure-Go
+  SQLite driver. Builds run with `CGO_ENABLED=0`.
+
+## Clone and build
+
+```bash
+git clone https://github.com/SebastienMelki/whatsapp-mcp.git
+cd whatsapp-mcp
+make build
+```
+
+`make build` invokes:
+
+```bash
+go build -trimpath -ldflags="-s -w" -o whatsapp-mcp .
+```
+
+The result is a single statically linked `whatsapp-mcp` binary in the repo
+root.
+
+## Run
+
+A minimal first run, paired interactively in your terminal:
+
+```bash
+export MCP_API_KEY=replace-with-a-long-random-string
+export WAMCP_LOG_FORMAT=json
+./whatsapp-mcp
+```
+
+You can also keep config in `.env` next to the binary; `whatsapp-mcp` loads
+it automatically via [`godotenv`](https://github.com/joho/godotenv) on
+startup.
+
+`Makefile` shortcuts: `make run` (live `go run`), `make fresh` (clean +
+build + run, useful when re-pairing from scratch).
+
+## systemd unit
+
+Drop this at `/etc/systemd/system/whatsapp-mcp.service` for a long-running
+deployment:
+
+```ini
+[Unit]
+Description=whatsapp-mcp — MCP server for WhatsApp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=whatsapp
+Group=whatsapp
+WorkingDirectory=/var/lib/whatsapp-mcp
+EnvironmentFile=/etc/whatsapp-mcp/whatsapp-mcp.env
+ExecStart=/usr/local/bin/whatsapp-mcp
+Restart=on-failure
+RestartSec=5s
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/whatsapp-mcp
+StateDirectory=whatsapp-mcp
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Wire it up:
+
+```bash
+sudo useradd --system --home /var/lib/whatsapp-mcp --shell /usr/sbin/nologin whatsapp
+sudo install -d -o whatsapp -g whatsapp /var/lib/whatsapp-mcp
+sudo install -m 0755 ./whatsapp-mcp /usr/local/bin/whatsapp-mcp
+sudo install -d -m 0750 -o root -g whatsapp /etc/whatsapp-mcp
+sudo cp .env.example /etc/whatsapp-mcp/whatsapp-mcp.env
+sudo chmod 0640 /etc/whatsapp-mcp/whatsapp-mcp.env
+sudo chown root:whatsapp /etc/whatsapp-mcp/whatsapp-mcp.env
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now whatsapp-mcp
+sudo journalctl -u whatsapp-mcp -f
+```
+
+The first start prints the QR code to the journal; scan it with the linked
+phone, then session credentials are persisted to
+`/var/lib/whatsapp-mcp/whatsapp.db` and subsequent starts skip the QR.
+
+## Upgrading
+
+Either rebuild from source:
+
+```bash
+cd /path/to/whatsapp-mcp
+git pull
+make build
+sudo install -m 0755 ./whatsapp-mcp /usr/local/bin/whatsapp-mcp
+sudo systemctl restart whatsapp-mcp
+```
+
+…or `go install` against a tag if you don't want a working tree on the host:
+
+```bash
+GOBIN=/usr/local/bin sudo -E go install \
+  github.com/SebastienMelki/whatsapp-mcp@vX.Y.Z
+sudo systemctl restart whatsapp-mcp
+```
+
+The on-disk SQLite file is the only state — pairing survives the upgrade.
+
+## Troubleshooting
+
+- **Permission denied writing the database** — the `whatsapp` user must own
+  `/var/lib/whatsapp-mcp` (`chown -R whatsapp:whatsapp /var/lib/whatsapp-mcp`).
+- **`config: WAMCP_LOG_LEVEL must be ...`** — typo in the env file; valid
+  levels are `debug`, `info`, `warn`, `error`.
+- **No logs appearing** — confirm `WAMCP_LOG_FORMAT` and that the unit's
+  `EnvironmentFile` path is correct.
+- **Pairing keeps expiring** — the QR is regenerated on a short cycle; scan
+  it within ~20 seconds, or stop the service, delete `whatsapp.db`, and
+  restart for a fresh QR.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Minimum env vars to get paired.
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Every env var with defaults and validation rules.
+  </Card>
+</CardGroup>

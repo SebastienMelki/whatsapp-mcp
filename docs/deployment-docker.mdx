@@ -1,0 +1,137 @@
+---
+title: "Deployment — Docker"
+description: "Run whatsapp-mcp as a container, with a persistent SQLite volume and signed webhook delivery."
+---
+
+This runbook covers running `whatsapp-mcp` from the published GHCR image,
+with persistence and `docker compose`.
+
+## Prerequisites
+
+- **Docker Engine** ≥ 20.10 (or Docker Desktop equivalent).
+- A directory on the host you can mount as a persistent volume (the SQLite
+  database and pairing session live there).
+- Optional: `docker compose` plugin if you prefer the Compose file.
+
+## Pull and run
+
+The fastest path. Pull the latest tag from GitHub Container Registry, then
+run with a bind-mounted data directory so the WhatsApp session survives
+restarts.
+
+```bash
+docker pull ghcr.io/sebastienmelki/whatsapp-mcp:latest
+
+mkdir -p ./data
+docker run -d \
+  --name whatsapp-mcp \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v "$(pwd)/data:/app/data" \
+  -e MCP_API_KEY=replace-with-a-long-random-string \
+  -e WAMCP_LOG_FORMAT=json \
+  -e WAMCP_LOG_LEVEL=info \
+  ghcr.io/sebastienmelki/whatsapp-mcp:latest
+```
+
+Watch the logs for the QR-code prompt on first run:
+
+```bash
+docker logs -f whatsapp-mcp
+```
+
+## Docker Compose
+
+The repository ships a `docker-compose.yml` you can use as-is or copy:
+
+```yaml
+services:
+  whatsapp-mcp:
+    build: .
+    container_name: whatsapp-mcp
+    ports:
+      - '${MCP_PORT:-8080}:8080'
+    environment:
+      - MCP_API_KEY=${MCP_API_KEY}
+      - MCP_PORT=8080
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - TIMEZONE=${TIMEZONE:-UTC}
+      - MEDIA_AUTO_DOWNLOAD_ENABLED=${MEDIA_AUTO_DOWNLOAD_ENABLED:-true}
+      - MEDIA_AUTO_DOWNLOAD_FROM_HISTORY=${MEDIA_AUTO_DOWNLOAD_FROM_HISTORY:-false}
+      - MEDIA_AUTO_DOWNLOAD_MAX_SIZE_MB=${MEDIA_AUTO_DOWNLOAD_MAX_SIZE_MB:-10}
+      - MEDIA_AUTO_DOWNLOAD_TYPES=${MEDIA_AUTO_DOWNLOAD_TYPES:-image,audio,sticker}
+    volumes:
+      # persist WhatsApp session and message database
+      - ./data:/app/data
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8080/health']
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+```
+
+Provide secrets via a `.env` next to the Compose file:
+
+```bash
+cp .env.example .env
+$EDITOR .env       # set MCP_API_KEY at minimum
+docker compose up -d
+docker compose logs -f
+```
+
+## Volume layout
+
+The container persists everything under `/app/data`. Bind that to a host
+path you can back up:
+
+| Path inside container        | What it holds                                      |
+| ---------------------------- | -------------------------------------------------- |
+| `/app/data/whatsapp.db`      | SQLite database — session credentials + messages. |
+| `/app/data/qr.png`           | QR code image (only present until first pair).    |
+| `/app/data/media/`           | Auto-downloaded media bytes (if enabled).         |
+
+Backing up `whatsapp.db` while the container is stopped is the simplest
+disaster-recovery story; SQLite's WAL mode means hot copies need
+`sqlite3 .backup` semantics rather than a raw `cp`.
+
+## Upgrading
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Or, with the `docker run` form:
+
+```bash
+docker pull ghcr.io/sebastienmelki/whatsapp-mcp:latest
+docker stop whatsapp-mcp && docker rm whatsapp-mcp
+# rerun the docker run command above
+```
+
+The session DB lives in the bind mount, so the new container picks the
+existing pairing right back up — no QR rescan required.
+
+## Troubleshooting
+
+- **Permission denied on `./data`** — the image runs as a non-root user;
+  `chown` the host directory to UID `1000`, or run with `--user $(id -u)`.
+- **QR code never appears** — make sure you ran with `-it` or are tailing
+  logs; check `./data/qr.png` directly if stdout was redirected.
+- **`unauthorized` from GHCR** — the image is public, but corporate proxies
+  sometimes block GHCR; mirror the image into a private registry.
+- **Container crash-loops on boot with `config: ...`** — that's the
+  validation aggregator; fix the listed env vars and restart.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Pair an account in 5 minutes.
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Every env var with defaults.
+  </Card>
+</CardGroup>

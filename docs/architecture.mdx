@@ -1,0 +1,153 @@
+---
+title: "Architecture"
+description: "How whatsapp-mcp's domain interface, whatsmeow adapter, repository layer, and webhook taxonomy fit together."
+---
+
+This page is the canonical public description of how `whatsapp-mcp` is
+structured. It targets contributors and integrators who want to understand
+the boundaries before reading code or filing issues.
+
+## Overview
+
+`whatsapp-mcp` is a single Go binary that runs three coordinating subsystems
+in one process:
+
+1. A **whatsmeow-backed WhatsApp client** that maintains the WebSocket
+   connection to WhatsApp Web, decodes events, and downloads media.
+2. A **SQLite-backed message store** that persists every event behind a
+   per-domain repository interface.
+3. An **MCP server over HTTP** that exposes tools, prompts, and resources to
+   MCP-aware clients, plus a worker pool that fans events out to
+   subscribed webhooks.
+
+Everything else — env-var loading, path resolution, logging — exists to
+support those three.
+
+## Module layout
+
+| Package                         | Responsibility                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `mcp/`                          | MCP server: tools, prompts, resources, and HTTP handlers.                                 |
+| `whatsapp/`                     | Domain-shaped `WhatsAppClient` interface, event handlers, media helpers, logging glue.    |
+| `whatsapp/adapter/whatsmeow/`   | The single package allowed to import `go.mau.fi/whatsmeow`. Implements `WhatsAppClient`.  |
+| `storage/`                      | SQLite `Migrator`, per-domain stores (`messaging`, `webhooks`), sqlc-generated queries.   |
+| `webhook/`                      | Webhook manager, delivery worker pool, retry / signing, CRUD API.                          |
+| `config/`, `paths/`             | Typed env-var loading and OS data-directory resolution.                                   |
+| `cmd/migrate/`                  | Migration CLI tool (applies SQL files in `storage/migrations/`).                          |
+| `integration/`                  | Separate Go module: integration tests against a real WhatsApp account, behind a build tag.|
+
+## Domain interface (`WhatsAppClient`)
+
+The most important boundary in the codebase. `WhatsAppClient` is a
+**domain-shaped** interface defined in `whatsapp/`: its methods describe
+"what whatsapp-mcp wants to do" (send a message, list chats, react), not
+"what whatsmeow happens to expose".
+
+<Note>
+  The `whatsapp/adapter/whatsmeow/` package is the **only** package permitted
+  to import `go.mau.fi/whatsmeow`. A grep for that import path anywhere else
+  in the tree must return zero hits — it's a CI-enforced architectural
+  invariant. This isolates the WhatsApp library, keeps tests fast (mock the
+  domain interface, not whatsmeow), and lets us swap or upgrade the adapter
+  without touching any business logic.
+</Note>
+
+Tests use a hand-written `MockWhatsAppClient`. There is no library-coupled
+`gomock`-generated mock anywhere in the repo.
+
+## Storage boundary (repository pattern)
+
+Upper layers depend on per-domain repository interfaces — `messaging.Repository`
+and `webhooks.Repository` — never on `*sql.DB` or sqlc-generated types.
+
+| Query shape                              | Implementation                                                |
+| ---------------------------------------- | ------------------------------------------------------------- |
+| Static SQL (most reads + writes)         | sqlc-generated, called from the repository implementation.    |
+| Dynamic, runtime-filtered SQL            | Hand-written `database/sql`, in `storage/messaging/dynamic.go`.|
+
+sqlc reads `storage/migrations/` directly. The custom `Migrator` validates
+applied migrations against SHA-256 checksums to catch drift; sqlc only
+**reads** migration files, so the two coexist cleanly.
+
+There is no derived `schema.sql` and no `make schema` target. Migrations are
+the single source of truth.
+
+## Webhook taxonomy
+
+`webhook.EventType` is a typed string in `category.action` form — for
+example `message.text`, `message.media`, `chat.updated`, `connection.ready`.
+
+Filter semantics are **prefix-match**: a consumer registered with
+`"message"` receives every `message.*` event. This means **adding a new
+event type without preserving prefix semantics is a backward-compatibility
+break** — new categories must be additive.
+
+Each delivery is HMAC-signed with a per-webhook secret. Outbound URLs are
+validated against an SSRF block-list (RFC1918, loopback, link-local) unless
+`WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS=true` is explicitly set (used by the
+integration suite).
+
+## MCP surface
+
+`mcp.NewMCPServer(...)` composes the tool / prompt / resource registries.
+Tools are registered in `mcp/tools.go`; each tool handler is a closure over
+the `WhatsAppClient` and the relevant repository interface. There is no
+hidden global state — handlers receive everything they need at construction
+time.
+
+Auth is a single `Authorization: Bearer <MCP_API_KEY>` header check on the
+`/mcp` route. The `/health` route is unauthenticated.
+
+## Data flow
+
+```
+                            +----------------------+
+   WhatsApp Web  <---------> | whatsmeow adapter    |
+                            +----------+-----------+
+                                       |
+                                       | WhatsAppClient interface
+                                       v
+   +-----------------+        +----------------------+        +-------------------+
+   |  MCP HTTP       | <----> | whatsapp/ handlers   | <----> | storage/messaging |
+   |  (mcp/)         |        | (event dispatch)     |        | (Repository)      |
+   +-----------------+        +----------+-----------+        +-------------------+
+                                         |
+                                         v
+                              +----------------------+        +-------------------+
+                              | webhook/ manager     | <----> | storage/webhooks  |
+                              | + worker pool        |        | (Repository)      |
+                              +----------+-----------+        +-------------------+
+                                         |
+                                         v  HMAC-signed POST
+                                  external endpoints
+```
+
+## Testing architecture
+
+- **Unit tests** use real in-memory SQLite (`:memory:`); the migrator runs
+  at test setup so every table is real. The WhatsApp layer is mocked via
+  `MockWhatsAppClient`.
+- **Race detector** is mandatory: `go test -race ./...` must be clean on
+  every PR.
+- **Integration tests** live in the separate `integration/` Go module
+  behind a `//go:build integration` build tag and require a real WhatsApp
+  test account plus `WAMCP_INTEG_*` credentials.
+
+<Warning>
+  Do not run integration tests against a personal WhatsApp account. Use a
+  dedicated test number — see [Integration Suite](/integration-suite).
+</Warning>
+
+## Further reading
+
+<CardGroup cols={3}>
+  <Card title="MCP Tools" icon="screwdriver-wrench" href="/mcp-reference">
+    Full list of MCP tools generated from source of truth.
+  </Card>
+  <Card title="Webhook Events" icon="bolt" href="/webhooks-reference">
+    Every webhook event type and payload schema.
+  </Card>
+  <Card title="Contributing" icon="code-pull-request" href="/contributing">
+    Coding conventions, PR flow, and the upstream-friendly diff rule.
+  </Card>
+</CardGroup>
