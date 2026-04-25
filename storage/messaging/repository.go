@@ -376,7 +376,11 @@ func fromRowMessageWithNames(
 		msg.IsEphemeral = isEphemeral.Bool
 	}
 	if ephemeralExpiration.Valid {
-		msg.EphemeralExpiration = uint32(ephemeralExpiration.Int64)
+		// Mirror fromRowMessage bounds check: clamp int64→uint32 conversion to
+		// reject negatives and out-of-range values that would otherwise wrap.
+		if v := ephemeralExpiration.Int64; v > 0 && v <= int64(^uint32(0)) {
+			msg.EphemeralExpiration = uint32(v) //nolint:gosec // bounds checked
+		}
 	}
 	if deletedAt.Valid {
 		t := time.Unix(deletedAt.Int64, 0)
