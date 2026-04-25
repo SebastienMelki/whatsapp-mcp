@@ -1,0 +1,11 @@
+{
+  "id": "<NONCE>",
+  "event_type": "group.member_added",
+  "timestamp": "<TS>",
+  "data": {
+    "group_jid": "<JID>",
+    "actor_jid": "<JID>",
+    "timestamp": "<TS>",
+    "members": ["<JID>"]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "<NONCE>",
+  "event_type": "connection.logged_out",
+  "timestamp": "<TS>",
+  "data": {
+    "self_jid": "<JID>",
+    "timestamp": "<TS>",
+    "kind": "logged_out",
+    "reason": "device_removed"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "poll.voted",
+  "timestamp": "<TS>",
+  "data": {
+    "poll_message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "voter_jid": "<JID>",
+    "timestamp": "<TS>",
+    "selected_indices": [0]
+  }
+}

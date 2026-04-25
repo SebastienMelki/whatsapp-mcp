@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "label.associated",
+  "timestamp": "<TS>",
+  "data": {
+    "label_id": "placeholder",
+    "chat_jid": "<JID>",
+    "timestamp": "<TS>",
+    "action": "associated",
+    "label_name": "golden-label"
+  }
+}

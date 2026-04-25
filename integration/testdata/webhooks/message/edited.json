@@ -1,0 +1,17 @@
+{
+  "id": "<NONCE>",
+  "event_type": "message.edited",
+  "timestamp": "<TS>",
+  "data": {
+    "message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "text": "placeholder — regenerate with -update",
+    "timestamp": "<TS>",
+    "is_from_me": true,
+    "message_type": "text",
+    "is_group": false,
+    "edited_at": "<TS>",
+    "edit_count": 1
+  }
+}

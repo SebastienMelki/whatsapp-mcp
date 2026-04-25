@@ -1,0 +1,10 @@
+{
+  "id": "<NONCE>",
+  "event_type": "presence.offline",
+  "timestamp": "<TS>",
+  "data": {
+    "from_jid": "<JID>",
+    "timestamp": "<TS>",
+    "state": "offline"
+  }
+}

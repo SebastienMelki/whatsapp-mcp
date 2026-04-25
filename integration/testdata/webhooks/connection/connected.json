@@ -1,0 +1,10 @@
+{
+  "id": "<NONCE>",
+  "event_type": "connection.connected",
+  "timestamp": "<TS>",
+  "data": {
+    "self_jid": "<JID>",
+    "timestamp": "<TS>",
+    "kind": "connected"
+  }
+}

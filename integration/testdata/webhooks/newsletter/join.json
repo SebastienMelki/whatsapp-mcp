@@ -1,0 +1,10 @@
+{
+  "id": "<NONCE>",
+  "event_type": "newsletter.received",
+  "timestamp": "<TS>",
+  "data": {
+    "newsletter_jid": "12345678901234567@newsletter",
+    "timestamp": "<TS>",
+    "event_kind": "join"
+  }
+}

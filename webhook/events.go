@@ -104,6 +104,36 @@ const (
 	EventNewsletterReceived EventType = "newsletter.received"
 )
 
+// AllEventTypes lists every EventType constant declared in this package.
+// Maintained by hand — when you add a new EventType constant above, append
+// it here in the same relative order. The `exhaustive` linter catches
+// switch-statement drift, but nothing enforces slice drift — a future task
+// could add a //go:generate that re-derives this via go/ast.
+var AllEventTypes = []EventType{
+	EventMessageReceived, EventMessageSent, EventMessageEdited, EventMessageRevoked, EventMessageReacted,
+	EventReceiptDelivered, EventReceiptRead, EventReceiptPlayed,
+	EventPresenceOnline, EventPresenceOffline, EventPresenceTyping,
+	EventGroupMemberAdded, EventGroupMemberRemoved, EventGroupPromoted, EventGroupDemoted,
+	EventGroupSubjectChanged, EventGroupDescriptionChanged, EventGroupPictureChanged,
+	EventGroupAnnounceChanged, EventGroupLocked, EventGroupUnlocked,
+	EventGroupJoined, EventGroupLeft,
+	EventCallOffer, EventCallAccept, EventCallTerminate, EventCallReject,
+	EventCallOfferNotice, EventCallRelayLatency,
+	EventChatPinned, EventChatUnpinned, EventChatArchived, EventChatUnarchived,
+	EventChatMuted, EventChatUnmuted, EventChatStarred, EventChatUnstarred,
+	EventChatDeleted, EventChatReadAll, EventChatUnreadAll,
+	EventLabelAssociated, EventLabelDisassociated, EventLabelEdited,
+	EventConnectionConnected, EventConnectionDisconnected, EventConnectionLoggedOut,
+	EventConnectionTempBanned, EventConnectionStreamReplaced, EventConnectionStreamError,
+	EventConnectionConnectFailure, EventConnectionKeepaliveTimeout,
+	EventConnectionKeepaliveRestored, EventConnectionClientOutdated,
+	EventConnectionPaired, EventConnectionManualReconnect,
+	EventAccountIdentityChanged, EventAccountPrivacyUpdated,
+	EventBlocklistUpdated,
+	EventPollCreated, EventPollVoted,
+	EventNewsletterReceived,
+}
+
 // Category returns the substring of e before the first '.'. Returns the whole
 // string when no '.' is present.
 func (e EventType) Category() string {

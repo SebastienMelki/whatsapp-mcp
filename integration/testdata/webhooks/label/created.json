@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "label.edited",
+  "timestamp": "<TS>",
+  "data": {
+    "label_id": "placeholder",
+    "timestamp": "<TS>",
+    "action": "edited",
+    "label_name": "golden-label",
+    "label_color": "1"
+  }
+}

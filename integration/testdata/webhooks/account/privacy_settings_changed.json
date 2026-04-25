@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "account.privacy_updated",
+  "timestamp": "<TS>",
+  "data": {
+    "timestamp": "<TS>",
+    "event_kind": "privacy_updated",
+    "changed": {
+      "last_seen": "contacts"
+    }
+  }
+}

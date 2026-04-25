@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "call.offer",
+  "timestamp": "<TS>",
+  "data": {
+    "call_id": "CALLID001",
+    "chat_jid": "<JID>",
+    "caller_jid": "<JID>",
+    "timestamp": "<TS>",
+    "type": "offer"
+  }
+}

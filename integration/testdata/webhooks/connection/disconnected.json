@@ -1,0 +1,11 @@
+{
+  "id": "<NONCE>",
+  "event_type": "connection.disconnected",
+  "timestamp": "<TS>",
+  "data": {
+    "self_jid": "<JID>",
+    "timestamp": "<TS>",
+    "kind": "disconnected",
+    "reason": "server_initiated"
+  }
+}

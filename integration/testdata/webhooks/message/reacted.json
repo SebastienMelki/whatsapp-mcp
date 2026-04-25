@@ -1,0 +1,12 @@
+{
+  "id": "<NONCE>",
+  "event_type": "message.reacted",
+  "timestamp": "<TS>",
+  "data": {
+    "target_message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "emoji": "👍",
+    "timestamp": "<TS>"
+  }
+}

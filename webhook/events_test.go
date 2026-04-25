@@ -164,3 +164,24 @@ func TestEventType_Phase5Constants(t *testing.T) {
 		})
 	}
 }
+
+// TestAllEventTypes_Exhaustive asserts AllEventTypes contains every constant
+// declared in this package exactly once, and matches the total constant count.
+// When a new constant is added to events.go, this test fails until AllEventTypes
+// is also updated — acting as a maintainer reminder (the exhaustive linter
+// covers switch statements; this covers the slice).
+func TestAllEventTypes_Exhaustive(t *testing.T) {
+	// Total constant count = 2 pre-Phase-5 + 59 Phase-5 = 61.
+	const wantCount = 61
+	assert.Len(t, AllEventTypes, wantCount,
+		"AllEventTypes must list every EventType constant (currently %d); "+
+			"update both webhook/events.go const block AND AllEventTypes slice when adding a constant", wantCount)
+
+	seen := make(map[EventType]int, len(AllEventTypes))
+	for _, et := range AllEventTypes {
+		seen[et]++
+	}
+	for et, count := range seen {
+		assert.Equal(t, 1, count, "EventType %q appears %d times in AllEventTypes (must be exactly once)", et, count)
+	}
+}

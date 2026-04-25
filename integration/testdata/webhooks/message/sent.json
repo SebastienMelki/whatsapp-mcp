@@ -1,0 +1,16 @@
+{
+  "id": "<NONCE>",
+  "event_type": "message.sent",
+  "timestamp": "<TS>",
+  "data": {
+    "message_id": "<MSG_ID>",
+    "chat_jid": "<JID>",
+    "sender_jid": "<JID>",
+    "text": "placeholder — regenerate with -update",
+    "timestamp": "<TS>",
+    "is_from_me": true,
+    "message_type": "text",
+    "chat_name": "placeholder",
+    "is_group": false
+  }
+}
