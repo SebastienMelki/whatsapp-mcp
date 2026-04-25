@@ -1,0 +1,36 @@
+{
+  "$schema": "https://mintlify.com/schema.json",
+  "theme": "mint",
+  "name": "whatsapp-mcp",
+  "description": "WhatsApp MCP server — give AI assistants programmatic access to your WhatsApp account",
+  "colors": { "primary": "#25D366", "light": "#25D366", "dark": "#128C7E" },
+  "favicon": "/favicon.png",
+  "navbar": {
+    "links": [
+      { "label": "GitHub", "href": "https://github.com/SebastienMelki/whatsapp-mcp" }
+    ]
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          { "group": "Getting Started", "pages": ["introduction", "quickstart", "configuration"] },
+          { "group": "Architecture", "pages": ["architecture"] },
+          { "group": "Deployment", "pages": ["deployment-docker", "deployment-binary"] },
+          { "group": "Contributing", "pages": ["contributing", "testing", "integration-suite"] }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          { "group": "MCP", "pages": ["mcp-reference"] },
+          { "group": "Webhooks", "pages": ["webhooks-reference", "webhook-signing"] }
+        ]
+      }
+    ]
+  },
+  "footer": {
+    "socials": { "github": "https://github.com/SebastienMelki/whatsapp-mcp" }
+  }
+}

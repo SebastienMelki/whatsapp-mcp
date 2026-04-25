@@ -1,0 +1,139 @@
+---
+title: "Configuration"
+description: "Every runtime environment variable consumed by whatsapp-mcp, with defaults and validation rules."
+---
+
+`whatsapp-mcp` reads its configuration exclusively from environment variables.
+A `.env` file in the working directory is loaded on startup if present
+(via [`godotenv`](https://github.com/joho/godotenv)) — env vars from the
+process environment always win.
+
+<Note>
+  The integration test suite has its own `WAMCP_INTEG_*` env vars. They are
+  documented separately under [Integration Suite](/integration-suite) and are
+  **not** read by the server itself.
+</Note>
+
+## Quick reference
+
+| Variable                                  | Default              | Group     | Description                                                                  |
+| ----------------------------------------- | -------------------- | --------- | ---------------------------------------------------------------------------- |
+| `MCP_PORT`                                | `8080`               | Server    | TCP port the MCP HTTP server binds to. Must be in `[1, 65535]`.              |
+| `MCP_API_KEY`                             | _(none)_             | Server    | Bearer token required on `/mcp` requests. Empty = insecure dev placeholder.  |
+| `WAMCP_LOG_FORMAT`                        | `text`               | Logging   | One of `text` or `json`.                                                     |
+| `WAMCP_LOG_LEVEL`                         | `info`               | Logging   | One of `debug`, `info`, `warn`, `error`.                                     |
+| `TIMEZONE`                                | `UTC`                | Server    | Timezone used for log timestamps and message rendering.                      |
+| `WHATSAPP_DB_PATH`                        | _(paths fallback)_   | Storage   | SQLite path for the WhatsApp session + message DB.                           |
+| `WHATSAPP_HISTORY_DOWNLOAD_WORKERS`       | `5`                  | WhatsApp  | Concurrent media downloaders for history sync.                               |
+| `MEDIA_AUTO_DOWNLOAD_ENABLED`             | `true`               | WhatsApp  | If `false`, incoming media is recorded but bytes are not fetched.            |
+| `MEDIA_AUTO_DOWNLOAD_FROM_HISTORY`        | `false`              | WhatsApp  | Whether to fetch media for messages received during the initial history sync.|
+| `MEDIA_AUTO_DOWNLOAD_MAX_SIZE_MB`         | `10`                 | WhatsApp  | Skip auto-download for media larger than this.                               |
+| `MEDIA_AUTO_DOWNLOAD_TYPES`               | `image,audio,sticker`| WhatsApp  | Comma-separated subset of `image,video,audio,document,sticker`.              |
+| `WEBHOOK_URL`                             | _(none)_             | Webhooks  | Primary delivery URL. Empty = no outbound webhooks.                          |
+| `WEBHOOK_MAX_RETRIES`                     | `3`                  | Webhooks  | Retry budget per delivery; capped at the length of the backoff schedule.     |
+| `WEBHOOK_TIMEOUT_SECONDS`                 | `10`                 | Webhooks  | Per-attempt HTTP timeout.                                                    |
+| `WEBHOOK_WORKER_POOL_SIZE`                | `3`                  | Webhooks  | Concurrent delivery workers. Must be in `[1, 64]`.                           |
+| `WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS`     | `false`              | Webhooks  | Allow webhook URLs to point to RFC1918 / loopback (testing only).            |
+
+## Server
+
+<ParamField path="MCP_PORT" type="string" default="8080">
+  TCP port the MCP HTTP server binds to. Validated as an integer in
+  `[1, 65535]`.
+</ParamField>
+
+<ParamField path="MCP_API_KEY" type="string">
+  Bearer token expected on incoming MCP requests. If unset, the server logs a
+  warning and falls back to an insecure development placeholder — never run
+  this way in production.
+</ParamField>
+
+<ParamField path="TIMEZONE" type="string" default="UTC">
+  IANA timezone (e.g. `Europe/Paris`) used for human-readable timestamps.
+</ParamField>
+
+## Logging
+
+<ParamField path="WAMCP_LOG_FORMAT" type="string" default="text">
+  Log output format. `text` is human-readable; `json` is one structured line
+  per record (recommended for production aggregation).
+</ParamField>
+
+<ParamField path="WAMCP_LOG_LEVEL" type="string" default="info">
+  Minimum level emitted. One of `debug`, `info`, `warn`, `error`.
+</ParamField>
+
+## Storage
+
+<ParamField path="WHATSAPP_DB_PATH" type="string">
+  SQLite file path for the merged session + message database. If unset, the
+  `paths` package picks a sensible default under the OS data directory.
+</ParamField>
+
+## WhatsApp
+
+<ParamField path="WHATSAPP_HISTORY_DOWNLOAD_WORKERS" type="int" default="5">
+  Number of concurrent goroutines downloading media during initial history
+  sync.
+</ParamField>
+
+<ParamField path="MEDIA_AUTO_DOWNLOAD_ENABLED" type="bool" default="true">
+  When `false`, incoming media events are persisted as metadata only — bytes
+  are not fetched until explicitly requested.
+</ParamField>
+
+<ParamField path="MEDIA_AUTO_DOWNLOAD_FROM_HISTORY" type="bool" default="false">
+  Whether to also auto-download for messages delivered as part of the initial
+  history sync. Off by default to avoid runaway bandwidth on first pair.
+</ParamField>
+
+<ParamField path="MEDIA_AUTO_DOWNLOAD_MAX_SIZE_MB" type="int" default="10">
+  Hard ceiling per media file. Larger files skip auto-download and remain
+  fetchable on demand.
+</ParamField>
+
+<ParamField path="MEDIA_AUTO_DOWNLOAD_TYPES" type="string" default="image,audio,sticker">
+  Comma-separated allow-list. Valid items: `image`, `video`, `audio`,
+  `document`, `sticker`.
+</ParamField>
+
+## Webhooks
+
+<ParamField path="WEBHOOK_URL" type="string">
+  Primary outbound webhook URL. Empty disables outbound delivery entirely.
+  Per-webhook URLs registered via the webhook CRUD API are still honored.
+</ParamField>
+
+<ParamField path="WEBHOOK_MAX_RETRIES" type="int" default="3">
+  Retry budget per failed delivery. Capped to the length of the hardcoded
+  backoff schedule (`{0, 5s, 15s}`).
+</ParamField>
+
+<ParamField path="WEBHOOK_TIMEOUT_SECONDS" type="int" default="10">
+  Per-attempt HTTP timeout, in seconds.
+</ParamField>
+
+<ParamField path="WEBHOOK_WORKER_POOL_SIZE" type="int" default="3">
+  Concurrent delivery workers. Validated as `[1, 64]`.
+</ParamField>
+
+<ParamField path="WAMCP_WEBHOOK_ALLOW_PRIVATE_TARGETS" type="bool" default="false">
+  When `true`, allows webhook URLs to point to private / loopback addresses.
+  Intended for tests only.
+  <Warning>
+    Enabling this in production allows arbitrary code paths to reach
+    internal services and is an SSRF risk.
+  </Warning>
+</ParamField>
+
+## Validation
+
+The server aggregates every invalid value into a single `config: ...` error
+at startup and exits non-zero. Empty (unset) values fall back to their
+defaults — only **present-but-wrong** values fail validation.
+
+## See also
+
+- [Quickstart](/quickstart) — minimum env vars to pair an account.
+- [Deployment — Docker](/deployment-docker) — wiring env vars into Compose.
+- [Integration Suite](/integration-suite) — `WAMCP_INTEG_*` test-only vars.

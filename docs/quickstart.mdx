@@ -1,0 +1,99 @@
+---
+title: "Quickstart"
+description: "Run whatsapp-mcp locally and pair it with your WhatsApp account in under 15 minutes."
+---
+
+This guide gets a working `whatsapp-mcp` server running on your machine and
+paired with a WhatsApp account. Pick **Option A** (Docker) for the fastest
+path, or **Option B** (build from source) if you want to hack on the code.
+
+## Prerequisites
+
+- A phone with WhatsApp installed and signed in (used to scan a QR code).
+- One of:
+  - **Docker** ≥ 20.10 (Option A), or
+  - **Go** 1.25.5 + `git` (Option B).
+- A free TCP port on the host — `8080` by default.
+
+<Warning>
+  Pairing this server logs your WhatsApp account into a new "linked device"
+  slot. Use a dedicated phone number / account for production deployments.
+</Warning>
+
+## Option A — Docker
+
+The fastest way to try it. The image is published to GitHub Container
+Registry.
+
+```bash
+mkdir -p ./data
+docker run --rm -it \
+  -p 8080:8080 \
+  -v "$(pwd)/data:/app/data" \
+  -e MCP_API_KEY=replace-me-with-a-long-random-string \
+  ghcr.io/sebastienmelki/whatsapp-mcp:latest
+```
+
+Or use the bundled Compose file from the repository root:
+
+```bash
+git clone https://github.com/SebastienMelki/whatsapp-mcp.git
+cd whatsapp-mcp
+cp .env.example .env  # set MCP_API_KEY at minimum
+docker compose up
+```
+
+## Option B — Build from source
+
+```bash
+git clone https://github.com/SebastienMelki/whatsapp-mcp.git
+cd whatsapp-mcp
+make build
+export MCP_API_KEY=replace-me-with-a-long-random-string
+./whatsapp-mcp
+```
+
+The binary is statically linked (`CGO_ENABLED=0`), so it has no runtime
+dependencies beyond a recent libc.
+
+## Scan the QR code
+
+On first run, the server prints a QR code to stdout and writes a PNG to
+`./data/qr.png` (Docker) or `./qr.png` (binary). Open WhatsApp on your phone:
+
+1. Settings → **Linked Devices** → **Link a Device**.
+2. Point your camera at the terminal (or open `qr.png` and scan that).
+
+<Note>
+  After a successful pair, the QR file is removed and the session credentials
+  are persisted to SQLite (`whatsapp.db`). Subsequent restarts pick up the
+  existing session and skip the QR step.
+</Note>
+
+## Verify it works
+
+Once paired, the server logs `Connected to WhatsApp` and starts the MCP HTTP
+endpoint. Health-check it from another terminal:
+
+```bash
+curl -s http://localhost:8080/health
+# {"status":"ok"}
+```
+
+You can now point any MCP client (Claude Desktop, an MCP-aware agent, etc.)
+at `http://localhost:8080/mcp` with the `MCP_API_KEY` you set above as the
+`Authorization: Bearer <key>` header.
+
+## Next steps
+
+<CardGroup cols={3}>
+  <Card title="Configure" icon="gear" href="/configuration">
+    Tune env vars — workers, timeouts, media auto-download.
+  </Card>
+  <Card title="Deploy" icon="server" href="/deployment-docker">
+    Docker / systemd production runbooks.
+  </Card>
+  <Card title="Contribute" icon="code-pull-request" href="/contributing">
+    Coding conventions, test layout, and PR flow.
+  </Card>
+</CardGroup>

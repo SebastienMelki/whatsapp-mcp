@@ -1,0 +1,58 @@
+---
+title: "whatsapp-mcp"
+description: "Give AI assistants programmatic access to your WhatsApp account through the Model Context Protocol."
+---
+
+whatsapp-mcp is a Go-based Model Context Protocol (MCP) server that exposes
+WhatsApp data and messaging operations to MCP clients. It talks to WhatsApp
+Web via the reverse-engineered [`whatsmeow`](https://github.com/tulir/whatsmeow)
+library, persists messages in SQLite, and ships a webhook delivery system with
+SSRF protection and per-webhook HMAC signing.
+
+The server is a single static Go binary (no CGO at runtime), suitable for
+self-hosting on a laptop, a VPS, or behind a reverse proxy in a container.
+
+## Who this is for
+
+<CardGroup cols={2}>
+  <Card title="Developers" icon="code">
+    Building AI agents that read or send WhatsApp messages, or react to
+    incoming events in real time.
+  </Card>
+  <Card title="Integrators" icon="plug">
+    Wiring WhatsApp events into existing pipelines, automation platforms, or
+    notification systems via signed webhooks.
+  </Card>
+</CardGroup>
+
+## What you get
+
+- **Every WhatsApp message type** — text, media (image / video / audio /
+  document / sticker), reactions, edits, revokes, polls, quoted replies,
+  location, contact cards, buttons, list, template, and status messages.
+- **Every whatsmeow event category** mapped onto a stable, typed webhook
+  taxonomy (`category.action` event names with prefix-match filter
+  semantics).
+- **13+ MCP tools** for reading chats, messages, reactions, polls, receipts,
+  and connection state — plus tools for sending text and media.
+- **Real testing** — unit tests run against an in-memory SQLite database with
+  full migrations applied; an opt-in integration suite runs against a real
+  test WhatsApp account.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    5-minute setup — Docker or build from source.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/architecture">
+    How the domain interface, adapter, storage, and webhook layers fit
+    together.
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Every runtime environment variable, with defaults.
+  </Card>
+  <Card title="API Reference" icon="book" href="/mcp-reference">
+    The full list of MCP tools and webhook event types.
+  </Card>
+</CardGroup>
